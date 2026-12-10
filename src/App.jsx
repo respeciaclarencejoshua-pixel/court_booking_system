@@ -65,8 +65,8 @@ export default function App() {
     const refresh = async () => {
       try {
         const response = await fetch(`/api/availability?date=${dateKey(dayOptions[dateIndex]) }`, { cache: 'no-store'  })
-        const body = await response.json()
-        if (!response.ok) throw new Error(body.error || 'Court availability could not be loaded.')
+        const body = await responseJson(response)
+        if (!response.ok || !body) throw new Error(body?.error || `Court availability request failed (${response.status}).`)
         if (!active) return
         const rows = (body.courts || []).map(row => ({ ...row, type: row.description || 'Court', price: Number(row.price_per_hour), icon: row.name.match(/\d+/)?.[0] || '', accent: '#83b94b'  }))
         setCourts(rows); setAvailability(body); setAvailabilityError('')

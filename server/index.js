@@ -598,4 +598,6 @@ app.get('/api/admin/revenue', requireUser, requireAdmin, async (req, res) => {
   res.json(data)
 })
 
-app.listen(port, '0.0.0.0', () => console.log(`Dink Club API listening on ${port}`))
+if (process.env.VERCEL !== '1') app.listen(port, '0.0.0.0', () => console.log(`Dink Club API listening on ${port}`))
+
+export default app
