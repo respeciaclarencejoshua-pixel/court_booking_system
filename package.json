@@ -6,14 +6,15 @@
   "scripts": {
     "dev": "concurrently -k -n api,web -c blue,green \"npm:dev:api\" \"npm:dev:web\"",
     "dev:api": "node --watch server/index.js",
-    "dev:web": "vite --host 0.0.0.0",
-    "build": "vite build",
+    "dev:web": "vite --configLoader runner --host 0.0.0.0",
+    "build": "vite build --configLoader runner",
     "start": "node server/index.js",
     "check": "node --check server/index.js && node --check server/lib/supabase.js",
     "preview": "vite preview --host 0.0.0.0"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.57.0",
+    "@supabase/ssr": "^0.12.7",
+    "@supabase/supabase-js": "^2.120.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",

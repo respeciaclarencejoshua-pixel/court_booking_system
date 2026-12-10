@@ -1,4 +1,4 @@
-# Dink Club
+﻿# Dink Club
 
 A single-venue pickleball booking starter: React and Vite frontend, Node.js API, and Supabase Auth/Postgres. The interface is ready to connect to a Supabase project; checkout stays unavailable until a payment provider and verified webhook are configured.
 
@@ -17,7 +17,7 @@ After creating `.env`, run `docker compose up --build` and open `http://localhos
 
 ## Booking and payments
 
-Players must verify email or phone before a booking hold. `create_booking_hold` checks venue hours, booking limits, maintenance windows, current holds, and overlapping confirmed reservations in a database transaction. A hold lasts five minutes by default; expired holds are cancelled and the court is released. Schedule the migration's `expire-booking-holds` pg_cron job (every minute) for release when the app is idle. Late payments keep their booking cancelled and are marked `REVIEW_REQUIRED`; staff can record an applied payment or arranged refund without creating player credit.
+Players must verify email or phone before a booking hold. `create_booking_hold` checks venue hours, booking limits, maintenance windows, current holds, and overlapping confirmed reservations in a database transaction. A hold lasts ten minutes by default; expired holds are cancelled and the court is released. Schedule the migration's `expire-booking-holds` pg_cron job (every minute) for release when the app is idle. Late payments keep their booking cancelled and are marked `REVIEW_REQUIRED`; staff can record an applied payment or arranged refund without creating player credit.
 
 Compare Xendit and PayMongo for merchant eligibility, GCash/bank/QR coverage, checkout, current fees, settlement, and refunds before selecting a provider. Add provider secrets only on the server. Implement and verify that provider's signed webhook, idempotency and event mapping before enabling checkout; a browser redirect is not payment confirmation. The API deliberately does not accept client-reported payment success.
 
@@ -31,3 +31,4 @@ The migration includes staff/admin data structures, audit log, support and booki
 - `npm run check` — Node syntax checks
 
 Do not deploy until RLS is reviewed against your operational workflow, provider webhooks are fully implemented, Supabase Auth redirects are configured, and live booking/payment flows are verified.
+
