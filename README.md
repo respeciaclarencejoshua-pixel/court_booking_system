@@ -1,15 +1,19 @@
-﻿# Dink Club
+# Pickle Me Court
 
 A single-venue pickleball booking starter: React and Vite frontend, Node.js API, and Supabase Auth/Postgres. The interface is ready to connect to a Supabase project; checkout stays unavailable until a payment provider and verified webhook are configured.
 
 ## Run locally
 
 1. Use Node.js 22 or newer and create a Supabase project.
-2. Copy `.env.example` to `.env`. Set the Supabase URL and **public anon key** in `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`; set the same URL and the **service-role key** in `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`. Never expose the service-role key as a `VITE_` variable.
-3. In Supabase SQL Editor, run `supabase/migrations/0001_booking_system.sql`. Enable email confirmation in Supabase Auth.
+2. Copy `.env.example` to `.env`. Set the Supabase URL and **publishable/anon key** in `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`; set the same URL and a **server-only service-role or secret key** in `SUPABASE_URL` and either `SUPABASE_SERVICE_ROLE_KEY` or `SUPABASE_SECRET_KEY`. Never expose a secret key as a `VITE_` variable.
+3. Apply every SQL file in `supabase/migrations` in filename order in Supabase SQL Editor. The later migrations create the admin booking, payment, and reporting functions; applying only `0001_booking_system.sql` leaves those operations unavailable. Enable email confirmation in Supabase Auth.
 4. Install and start: `npm install`, then `npm run dev`. Open `http://localhost:5173` (API: `http://localhost:3001/api/health`).
 
 Without Supabase credentials the marketing and booking screens load, but account, booking, and API actions are intentionally disabled.
+
+## Vercel deployment
+
+Deploy from this project directory so Vercel detects the root `api/` functions and `vercel.json` rewrite. Add `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, `SUPABASE_URL`, one server-only Supabase key, and `WEB_ORIGIN` (the deployed site URL) to the Vercel project for the environments you deploy. Add `PAYMONGO_SECRET_KEY` and `PAYMONGO_WEBHOOK_SECRET` only when enabling gateway checkout; these are not needed for staff-recorded cash payments. After deploying, `/api/health` should return JSON with `status: "ok"` and `configured: true`.
 
 ## Docker development
 

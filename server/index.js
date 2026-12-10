@@ -9,6 +9,7 @@ const app = express()
 const port = Number(process.env.API_PORT || 3001)
 const frontendOrigin = process.env.WEB_ORIGIN || 'http://localhost:5173'
 app.use(cors({ origin: frontendOrigin, credentials: true }))
+app.use('/api', (_req, res, next) => { res.set('Cache-Control', 'no-store'); next() })
 app.use(express.json({ limit: '100kb', verify: (req, _res, buffer) => { if (req.originalUrl.startsWith('/api/webhooks/paymongo')) req.rawBody = Buffer.from(buffer) } }))
 
 const fail = (res, error, status = 400) => res.status(status).json({ error: error?.message || 'The request could not be completed.' })
@@ -71,20 +72,21 @@ app.get('/api/availability', async (req, res) => {
   nextDate.setUTCDate(nextDate.getUTCDate() + 1)
   const nextDateKey = nextDate.toISOString().slice(0, 10)
   const dayEnd = zonedTimeToUtc(nextDateKey, '00:00:00', timeZone)
-  const [courtsResult, hoursResult, exceptionResult, bookingsResult, maintenanceResult, pricesResult] = await Promise.all([
+  const [courtsResult, hoursResult, exceptionResult, bookingsResult, maintenanceResult, pricesResult, rateRulesResult] = await Promise.all([
     admin.from('courts').select('id,name,description,price_per_hour').eq('active', true).order('name'),
     admin.from('operating_hours').select('open_time,close_time,closed').eq('weekday', weekday).maybeSingle(),
     admin.from('operating_hour_exceptions').select('open_time,close_time,closed,note').eq('exception_date', date).maybeSingle(),
     admin.from('bookings').select('id,court_id,booking_date,start_time,duration_hours,status,hold_expires_at').eq('booking_date', date).in('status', ['HOLD', 'CONFIRMED']),
     admin.from('unavailable_periods').select('id,court_id,starts_at,ends_at').lt('starts_at', dayEnd.toISOString()).gt('ends_at', dayStart.toISOString()),
     admin.from('court_price_overrides').select('id,court_id,starts_at,ends_at,price_per_hour,reason').lt('starts_at', dayEnd.toISOString()).gt('ends_at', dayStart.toISOString()),
+    admin.from('court_rate_rules').select('id,court_id,start_time,end_time,price_per_hour,weekdays').order('start_time'),
   ])
-  const failed = [courtsResult, hoursResult, exceptionResult, bookingsResult, maintenanceResult, pricesResult].find(result => result.error)
+  const failed = [courtsResult, hoursResult, exceptionResult, bookingsResult, maintenanceResult, pricesResult, rateRulesResult].find(result => result.error)
   if (failed) return fail(res, failed.error, 503)
   const now = Date.now()
   const bookings = (bookingsResult.data || []).filter(row => row.status === 'CONFIRMED' || !row.hold_expires_at || new Date(row.hold_expires_at).getTime() > now)
   res.set('Cache-Control', 'no-store')
-  res.json({ venueName: settings?.venue_name || 'Dink Club', courts: courtsResult.data || [], hours: exceptionResult.data || hoursResult.data || null, timezone: timeZone, bookings, maintenance: maintenanceResult.data || [], priceOverrides: pricesResult.data || [], updatedAt: new Date(now).toISOString() })
+  res.json({ venueName: settings?.venue_name || 'Pickle Me Court', courts: courtsResult.data || [], hours: exceptionResult.data || hoursResult.data || null, timezone: timeZone, bookings, maintenance: maintenanceResult.data || [], priceOverrides: pricesResult.data || [], rateRules: rateRulesResult.data || [], updatedAt: new Date(now).toISOString() })
 })
 
 app.use('/api/profile', requireUser)
@@ -209,7 +211,7 @@ app.post('/api/payments/checkout-group', requireUser, async (req, res) => {
       body: JSON.stringify({ data: { attributes: {
         line_items: [{ name: `${group.booking_count} court booking${group.booking_count === 1 ? '' : 's'}`, amount: amountCents, currency: 'PHP', quantity: 1 }],
         payment_method_types: methods,
-        description: 'Dink Club court reservation',
+        description: 'Pickle Me Court reservation',
         reference_number: group.id,
         metadata: { payment_group_id: group.id },
         success_url: successUrl,
@@ -548,9 +550,16 @@ app.post('/api/admin/customers/:id/notes', requireUser, requireAdmin, async(req,
 })
 
 app.get('/api/admin/settings', requireUser, requireAdmin, async (_req, res) => {
-  const { data, error } = await admin.from('venue_settings').select('id,venue_name,timezone,advance_booking_days,hold_minutes,cancellation_hours,reminder_enabled,reminder_hours,policies,updated_at').single()
+  const { data, error } = await admin.from('venue_settings').select('id,venue_name,timezone,currency_code,contact_email,contact_phone,advance_booking_days,hold_minutes,cancellation_hours,reminder_enabled,reminder_hours,policies,updated_at').single()
   if (error) return fail(res, error)
   res.json(data)
+})
+app.get('/api/admin/payment-provider-status', requireUser, requireAdmin, async (_req, res) => {
+  res.json({
+    provider: 'PayMongo',
+    mode: process.env.PAYMONGO_MODE === 'live' ? 'live' : 'test',
+    configured: Boolean(process.env.PAYMONGO_SECRET_KEY && process.env.PAYMONGO_WEBHOOK_SECRET),
+  })
 })
 app.get('/api/admin/courts', requireUser, requireAdmin, async (_req, res) => {
   const { data, error } = await admin.from('courts').select('*').order('name')
@@ -598,6 +607,8 @@ app.get('/api/admin/revenue', requireUser, requireAdmin, async (req, res) => {
   res.json(data)
 })
 
-if (process.env.VERCEL !== '1') app.listen(port, '0.0.0.0', () => console.log(`Dink Club API listening on ${port}`))
+app.use('/api', (req, res) => res.status(404).json({ error: `No API route for ${req.method} ${req.path}.` }))
+
+if (process.env.VERCEL !== '1') app.listen(port, '0.0.0.0', () => console.log(`Pickle Me Court API listening on ${port}`))
 
 export default app

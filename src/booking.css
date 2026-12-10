@@ -2,7 +2,7 @@
 .reference-booking-heading .eyebrow{display:flex;align-items:center;gap:6px}
 .reference-booking-heading h1{font-family:Manrope,sans-serif;font-size:26px;letter-spacing:-.8px;color:#18241f;margin:8px 0 4px}
 .reference-booking-heading p{font-size:11px;color:#7e8980;margin:0}
-.reference-booking{display:grid;grid-template-columns:minmax(280px,.78fr) minmax(0,1.22fr);gap:20px;align-items:start;width:100%}
+.reference-booking{display:grid;grid-template-columns:minmax(0,280px) minmax(0,640px);gap:14px;align-items:start;width:max-content;max-width:100%;margin:0 auto}
 .venue-profile{border:1px solid #e4e8e1;border-radius:8px;background:#fff;overflow:hidden;box-shadow:0 2px 8px #18241f08}
 .venue-cover{height:190px;background:linear-gradient(180deg,#203a2840,#11251f96),url('https://images.unsplash.com/photo-1622279457486-62dcc4a431d6?auto=format&fit=crop&w=1000&q=80') center 55%/cover;display:flex;flex-direction:column;justify-content:space-between;padding:16px;color:white}
 .venue-cover>span{font-size:9px;letter-spacing:1px;font-weight:700}
@@ -42,8 +42,8 @@
 .booking-duration button{width:28px;height:26px;border:0;background:transparent;color:#628a3c;font-size:16px}
 .booking-duration strong{min-width:40px;text-align:center;font-size:9px;color:#35452e}
 .availability-table-wrap{border:1px solid #e1e7de;border-radius:6px;overflow:auto;max-height:calc(100vh - 360px);min-height:360px;background:white}
-.availability-table{min-width:520px}
-.grid-header{height:44px;background:#f2f5ee;display:grid;grid-template-columns:104px repeat(4,minmax(80px,1fr));border-bottom:1px solid #e1e8d9;position:sticky;top:0;z-index:1}
+.availability-table{width:100%;min-width:0}
+.grid-header{height:44px;background:#f2f5ee;display:grid;grid-template-columns:104px repeat(4,minmax(0,1fr));border-bottom:1px solid #e1e8d9;position:sticky;top:0;z-index:1}
 .grid-header>div,.grid-header>button{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:3px;color:#3f5a32;font-size:9px}
 .grid-header>div{align-items:flex-start;padding-left:11px}
 .grid-header>button{border:0;background:transparent}
@@ -51,7 +51,7 @@
 .grid-header strong{font-size:9px}
 .grid-header span{font-size:7px;color:#73816c}
 .time-period{height:24px;display:flex;align-items:center;padding-left:11px;background:#edf1e9;color:#596753;font-size:9px;font-weight:600}
-.availability-row{height:49px;display:grid;grid-template-columns:104px repeat(4,minmax(80px,1fr));background:#fff;border-bottom:1px solid #e7ece2}
+.availability-row{height:49px;display:grid;grid-template-columns:104px repeat(4,minmax(0,1fr));background:#fff;border-bottom:1px solid #e7ece2}
 .time-label{display:flex;flex-direction:column;justify-content:center;gap:4px;padding:0 8px;background:#fbfcfa;border-right:1px solid #e7ece2;color:#526050}
 .time-label span{font-size:8px;white-space:nowrap}
 .availability-cell{margin:4px 3px;border:1px solid #e3e9df;background:#f4f6f2;border-radius:5px;color:#657260;font-size:8px;font-weight:600;transition:background .15s,border-color .15s}
@@ -68,7 +68,7 @@
 .reserve-selected{display:flex;align-items:center;gap:6px;border:0;background:#b8e46c;color:#26351d}
 .reserve-selected:hover:not(:disabled){background:#c5ee82}
 .reserve-selected:disabled,.clear-selection:disabled{opacity:.5}
-@media(max-width:900px){.reference-booking{grid-template-columns:minmax(240px,.72fr) minmax(0,1.28fr);gap:13px}.availability-table{min-width:500px}}
+@media(max-width:900px){.reference-booking{grid-template-columns:minmax(220px,280px) minmax(0,640px);gap:13px}}
 @media(max-width:700px){.reference-booking{grid-template-columns:1fr}.venue-cover{height:155px}.availability-table-wrap{max-height:65vh}.multi-selection-summary{flex-wrap:wrap}.multi-selection-summary>div{min-width:100%}.clear-selection,.reserve-selected{flex:1;justify-content:center}}
 
 .availability-cell.held{background:#fff5dc;border-color:#e8cf89;color:#946f22;font-weight:700}.availability-cell.held .hold-cell-countdown{color:#99722a}.availability-cell.own-hold{background:#edf5df;border-color:#b8d58c;color:#496b2e}.availability-cell.own-hold .hold-cell-countdown{color:#627f42}.availability-cell .hold-cell-countdown{display:block;margin-top:3px;font-size:7px;font-weight:600}

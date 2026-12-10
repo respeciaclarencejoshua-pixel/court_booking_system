@@ -1,11 +1,13 @@
 import { createClient } from '@supabase/supabase-js'
 
-if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) {
-  console.warn('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be set for API routes.')
+const serverKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_SECRET_KEY
+
+if (!process.env.SUPABASE_URL || !serverKey) {
+  console.warn('SUPABASE_URL and a server-side Supabase key must be set for API routes.')
 }
 
-export const admin = process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY
-  ? createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, { auth: { autoRefreshToken: false, persistSession: false } })
+export const admin = process.env.SUPABASE_URL && serverKey
+  ? createClient(process.env.SUPABASE_URL, serverKey, { auth: { autoRefreshToken: false, persistSession: false } })
   : null
 
 export async function requireUser(req, res, next) {
