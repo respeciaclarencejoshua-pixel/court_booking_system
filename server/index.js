@@ -13,6 +13,7 @@ app.use('/api', (_req, res, next) => { res.set('Cache-Control', 'no-store'); nex
 app.use(express.json({ limit: '100kb', verify: (req, _res, buffer) => { if (req.originalUrl.startsWith('/api/webhooks/paymongo')) req.rawBody = Buffer.from(buffer) } }))
 
 const fail = (res, error, status = 400) => res.status(status).json({ error: error?.message || 'The request could not be completed.' })
+const asyncRoute = handler => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next)
 const profileSchema = z.object({ fullName: z.string().min(2).max(100).optional(), phone: z.string().min(7).max(30).optional() })
 const holdSchema = z.object({ courtId: z.string().uuid(), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), startTime: z.string().regex(/^\d{2}:\d{2}$/), durationHours: z.number().int().min(1).max(4) })
 const batchHoldSchema = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), durationHours: z.number().int().min(1).max(4), slots: z.array(z.object({ courtId: z.string().uuid(), startTime: z.string().regex(/^\d{2}:\d{2}$/) })).min(1).max(20) })
@@ -288,12 +289,12 @@ app.post('/api/webhooks/paymongo', async (req, res) => {
   }
 })
 app.get('/api/staff/bookings', requireUser, requireStaff, async (req, res) => {
-  const { data, error } = await admin.from('bookings').select('*,profiles(full_name,email),courts(name)').order('booking_date', { ascending: false })
+  const { data, error } = await admin.from('bookings').select('*,profiles!bookings_player_id_fkey(full_name,email),courts(name)').order('booking_date', { ascending: false })
   if (error) return fail(res, error)
   res.json(data)
 })
 app.get('/api/staff/payments', requireUser, requireStaff, async (_req, res) => {
-  const { data, error } = await admin.from('payments').select('*,bookings(id,status,payment_status,booking_date,start_time,total_price,guest_name,profiles(full_name),courts(name))').in('status', ['REVIEW_REQUIRED','CONFIRMED']).order('created_at', { ascending: false })
+  const { data, error } = await admin.from('payments').select('*,bookings(id,status,payment_status,booking_date,start_time,total_price,guest_name,profiles!bookings_player_id_fkey(full_name),courts(name))').in('status', ['REVIEW_REQUIRED','CONFIRMED']).order('created_at', { ascending: false })
   if (error) return fail(res, error)
   res.json(data)
 })
@@ -342,14 +343,14 @@ app.get('/api/admin/dashboard', requireUser, requireAdmin, async (req, res) => {
   const endDay = next.toISOString().slice(0, 10)
   const from = zonedTimeToUtc(day.data, '00:00:00', timezone).toISOString(), until = zonedTimeToUtc(endDay, '00:00:00', timezone).toISOString()
   const [bookingsResult, requestsResult, supportResult, maintenanceResult, hoursResult, exceptionResult, reviewPaymentsResult, courtsResult] = await Promise.all([
-    admin.from('bookings').select('id,court_id,booking_date,start_time,duration_hours,total_price,status,payment_status,hold_expires_at,profiles!bookings_player_id_fkey(full_name),courts(name),payments(amount,status,provider)').eq('booking_date', day.data),
+    admin.from('bookings').select('id,court_id,booking_date,start_time,duration_hours,total_price,status,payment_status,hold_expires_at,player:profiles!bookings_player_id_fkey(full_name),courts(name),payments(amount,status,provider)').eq('booking_date', day.data),
     admin.from('booking_requests').select('id').eq('status', 'PENDING'),
     admin.from('support_messages').select('id').in('status', ['OPEN','IN_PROGRESS']),
     admin.from('unavailable_periods').select('id,court_id,starts_at,ends_at,reason,courts(name)').lt('starts_at', until).gt('ends_at', from),
     admin.from('operating_hours').select('open_time,close_time,closed').eq('weekday', new Date(`${day.data}T12:00:00Z`).getUTCDay()).maybeSingle(),
     admin.from('operating_hour_exceptions').select('open_time,close_time,closed,note').eq('exception_date', day.data).maybeSingle(),
     admin.from('payments').select('id,amount,status,provider,receipt_reference,created_at,booking_id').in('status', ['REVIEW_REQUIRED','FAILED']).order('created_at', { ascending: false }).limit(100),
-    admin.from('courts').select('id').eq('active', true),
+    admin.from('courts').select('id,name,price_per_hour').eq('active', true).order('name'),
   ])
   const failed = [bookingsResult,requestsResult,supportResult,maintenanceResult,hoursResult,exceptionResult,reviewPaymentsResult,courtsResult].find(result => result.error)
   if (failed) return fail(res, failed.error)
@@ -362,14 +363,15 @@ app.get('/api/admin/dashboard', requireUser, requireAdmin, async (req, res) => {
   const expiringHolds = active.filter(item => item.status === 'HOLD' && new Date(item.hold_expires_at).getTime() <= now + 5 * 60_000)
   const cancellationsToday = bookings.filter(item => item.status === 'CANCELLED').length
   const confirmedRevenue = bookings.flatMap(item => item.payments || []).filter(item => item.status === 'CONFIRMED').reduce((sum,item) => sum + Number(item.amount),0)
-  res.json({ date: day.data, bookingsToday: bookings.length, activeBookings: active.length, activeHolds: active.filter(item=>item.status==='HOLD').length, cancellationsToday, occupancy: courtsResult.data?.length && openHours ? Math.min(100, Math.round(bookedHours/(courtsResult.data.length*openHours)*100)) : 0, confirmedRevenue, paymentsToReview: reviewPaymentsResult.data?.length || 0, pendingRequests: requestsResult.data?.length || 0, openSupport: supportResult.data?.length || 0, expiringHolds, conflicts, maintenance: maintenanceResult.data || [], closed: Boolean(hours?.closed), openHours: hours })
+  const courtSummary=(courtsResult.data||[]).map(court=>{const rows=active.filter(item=>item.court_id===court.id).sort((a,b)=>a.start_time.localeCompare(b.start_time)),confirmed=rows.filter(item=>item.status==='CONFIRMED');return {id:court.id,name:court.name,pricePerHour:Number(court.price_per_hour),confirmedBookings:confirmed.length,holds:rows.filter(item=>item.status==='HOLD').length,bookedHours:confirmed.reduce((sum,item)=>sum+Number(item.duration_hours),0),revenue:confirmed.reduce((sum,item)=>sum+(item.payments||[]).filter(payment=>payment.status==='CONFIRMED').reduce((paid,payment)=>paid+Number(payment.amount),0),0),nextBooking:rows.find(item=>item.start_time>=new Date().toLocaleTimeString('en-GB',{timeZone:timezone,hour:'2-digit',minute:'2-digit',hourCycle:'h23'}))||null}})
+  res.json({ date: day.data, courts:courtSummary, bookingsToday: bookings.length, activeBookings: active.length, activeHolds: active.filter(item=>item.status==='HOLD').length, cancellationsToday, occupancy: courtsResult.data?.length && openHours ? Math.min(100, Math.round(bookedHours/(courtsResult.data.length*openHours)*100)) : 0, confirmedRevenue, paymentsToReview: reviewPaymentsResult.data?.length || 0, pendingRequests: requestsResult.data?.length || 0, openSupport: supportResult.data?.length || 0, expiringHolds, conflicts, maintenance: maintenanceResult.data || [], closed: Boolean(hours?.closed), openHours: hours })
 })
 
 app.get('/api/admin/bookings', requireUser, requireAdmin, async (req,res) => {
   const from = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).safeParse(req.query.from)
   const to = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).safeParse(req.query.to)
   if (!from.success || !to.success || from.data > to.data) return res.status(400).json({error:'Choose a valid booking date range.'})
-  let query = admin.from('bookings').select('*,profiles(full_name),courts(name),payments(id,amount,status,provider,receipt_reference,created_at)').gte('booking_date',from.data).lte('booking_date',to.data).order('booking_date').order('start_time')
+  let query = admin.from('bookings').select('*,profiles!bookings_player_id_fkey(full_name),courts(name),payments(id,amount,status,provider,receipt_reference,created_at)').gte('booking_date',from.data).lte('booking_date',to.data).order('booking_date').order('start_time')
   if (req.query.status && req.query.status !== 'ALL') query = query.eq('status',req.query.status)
   if (req.query.courtId) query = query.eq('court_id',req.query.courtId)
   const {data,error}=await query.limit(1000)
@@ -396,16 +398,18 @@ app.get('/api/admin/players', requireUser, requireAdmin, async (req,res) => {
   const players=await Promise.all((data||[]).map(async player=>{const {data:userData}=await admin.auth.admin.getUserById(player.id);return {...player,email:userData.user?.email||null}}))
   res.json(players)
 })
-app.post('/api/admin/bookings', requireUser, requireAdmin, async (req,res) => {
+app.post('/api/admin/bookings', requireUser, requireAdmin, asyncRoute(async (req,res) => {
   const parsed=adminBookingSchema.safeParse(req.body)
   if(!parsed.success) return res.status(400).json({error:parsed.error.issues[0].message})
   const value=parsed.data
   if(['CREATE','HOLD'].includes(value.action)&&!value.playerId&&!value.guestName) return res.status(400).json({error:'Choose a registered player or enter a walk-in name.'})
   const createWalkIn=value.action==='CREATE'&&!value.playerId
-  const {data,error}=createWalkIn?await admin.rpc('admin_create_booking_with_contact',{p_actor_id:req.user.id,p_player_id:null,p_guest_name:value.guestName||null,p_guest_phone:value.guestPhone||null,p_guest_email:value.guestEmail||null,p_court_id:value.courtId||null,p_booking_date:value.date||null,p_start_time:value.startTime||null,p_duration_hours:value.durationHours||null,p_reason:value.reason}):await admin.rpc('admin_manage_booking',{p_actor_id:req.user.id,p_action:value.action,p_booking_id:value.bookingId||null,p_player_id:value.playerId||null,p_guest_name:value.guestName||null,p_court_id:value.courtId||null,p_booking_date:value.date||null,p_start_time:value.startTime||null,p_duration_hours:value.durationHours||null,p_reason:value.reason,p_acknowledge_paid_change:value.acknowledgePaidChange})
+  let result
+  try { result=createWalkIn?await admin.rpc('admin_create_booking_with_contact',{p_actor_id:req.user.id,p_player_id:null,p_guest_name:value.guestName||null,p_guest_phone:value.guestPhone||null,p_guest_email:value.guestEmail||null,p_court_id:value.courtId||null,p_booking_date:value.date||null,p_start_time:value.startTime||null,p_duration_hours:value.durationHours||null,p_reason:value.reason}):await admin.rpc('admin_manage_booking',{p_actor_id:req.user.id,p_action:value.action,p_booking_id:value.bookingId||null,p_player_id:value.playerId||null,p_guest_name:value.guestName||null,p_court_id:value.courtId||null,p_booking_date:value.date||null,p_start_time:value.startTime||null,p_duration_hours:value.durationHours||null,p_reason:value.reason,p_acknowledge_paid_change:value.acknowledgePaidChange}) } catch(error) { console.error('Admin booking RPC failed:',error); return fail(res,error,409) }
+  const {data,error}=result
   if(error) return fail(res,error,409)
   res.json(data)
-})
+}))
 app.get('/api/admin/hours', requireUser, requireAdmin, async (_req,res) => {
   const {data,error}=await admin.from('operating_hours').select('*').order('weekday')
   if(error) return fail(res,error)
@@ -478,7 +482,7 @@ app.delete('/api/admin/price-overrides/:id', requireUser, requireAdmin, async (r
   res.json({ok:true})
 })
 app.get('/api/admin/transactions', requireUser, requireAdmin, async (req,res) => {
-  let query=admin.from('payments').select('*,bookings(id,player_id,guest_name,booking_date,start_time,total_price,status,payment_status,profiles(full_name),courts(name))').order('created_at',{ascending:false}).limit(1000)
+  let query=admin.from('payments').select('*,bookings(id,player_id,guest_name,booking_date,start_time,total_price,status,payment_status,profiles!bookings_player_id_fkey(full_name),courts(name))').order('created_at',{ascending:false}).limit(1000)
   if(req.query.status&&req.query.status!=='ALL') query=query.eq('status',req.query.status)
   const {data,error}=await query
   if(error) return fail(res,error)
@@ -489,14 +493,16 @@ app.get('/api/admin/adjustments', requireUser, requireAdmin, async (_req,res) =>
   if(error) return fail(res,error)
   res.json(data||[])
 })
-app.post('/api/admin/transactions/manual-payment', requireUser, requireAdmin, async (req,res) => {
+app.post('/api/admin/transactions/manual-payment', requireUser, requireAdmin, asyncRoute(async (req,res) => {
   const parsed=manualPaymentSchema.safeParse(req.body)
   if(!parsed.success) return res.status(400).json({error:parsed.error.issues[0].message})
   if(parsed.data.method==='BANK_TRANSFER'&&(!parsed.data.receiptPath||!parsed.data.receiptPath.startsWith(`${req.user.id}/`))) return res.status(400).json({error:'Upload the bank transfer receipt before recording this payment.'})
-  const {data,error}=await admin.rpc('admin_record_manual_payment_with_receipt',{p_actor_id:req.user.id,p_booking_ids:parsed.data.bookingIds,p_amount:parsed.data.amount,p_method:parsed.data.method,p_reference:parsed.data.reference,p_staff_note:parsed.data.staffNote,p_receipt_path:parsed.data.receiptPath||null})
+  let result
+  try { result=await admin.rpc('admin_record_manual_payment_with_receipt',{p_actor_id:req.user.id,p_booking_ids:parsed.data.bookingIds,p_amount:parsed.data.amount,p_method:parsed.data.method,p_reference:parsed.data.reference,p_staff_note:parsed.data.staffNote,p_receipt_path:parsed.data.receiptPath||null}) } catch(error) { console.error('Manual payment RPC failed:',error); return fail(res,error,409) }
+  const {data,error}=result
   if(error) return fail(res,error,409)
   res.status(201).json(data)
-})
+}))
 app.post('/api/admin/transactions/refund', requireUser, requireAdmin, async (req,res) => {
   const parsed=refundSchema.safeParse(req.body)
   if(!parsed.success) return res.status(400).json({error:parsed.error.issues[0].message})
@@ -513,10 +519,11 @@ app.get('/api/admin/audit', requireUser, requireAdmin, async (_req,res) => {
 app.get('/api/admin/reports', requireUser, requireAdmin, async (req,res) => {
   const from=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).safeParse(req.query.from),to=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).safeParse(req.query.to)
   if(!from.success||!to.success||from.data>to.data)return res.status(400).json({error:'Choose a valid report date range.'})
+  const paymentFrom=new Date(`${from.data}T00:00:00+08:00`).toISOString(),paymentTo=new Date(new Date(`${to.data}T00:00:00+08:00`).getTime()+86400000).toISOString()
   const [bookingsResult,paymentsResult,courtsResult,hoursResult]=await Promise.all([
-    admin.from('bookings').select('id,court_id,booking_date,duration_hours,total_price,status,payment_status').gte('booking_date',from.data).lte('booking_date',to.data),
-    admin.from('payments').select('id,booking_id,amount,status,provider,created_at,bookings!inner(court_id,booking_date,courts(name))').gte('bookings.booking_date',from.data).lte('bookings.booking_date',to.data).order('created_at'),
-    admin.from('courts').select('id,name'),
+    admin.from('bookings').select('id,court_id,booking_date,duration_hours,total_price,status,payment_status,guest_name,player:profiles!bookings_player_id_fkey(full_name),courts(name)').gte('booking_date',from.data).lte('booking_date',to.data),
+    admin.from('payments').select('id,booking_id,amount,status,provider,receipt_reference,provider_payment_id,created_at,bookings(court_id,booking_date,status,guest_name,player:profiles!bookings_player_id_fkey(full_name),courts(name))').gte('created_at',paymentFrom).lt('created_at',paymentTo).order('created_at',{ascending:false}),
+    admin.from('courts').select('id,name').eq('active',true),
     admin.from('operating_hours').select('open_time,close_time,closed')
   ])
   const failed=[bookingsResult,paymentsResult,courtsResult,hoursResult].find(x=>x.error);if(failed)return fail(res,failed.error)
@@ -526,7 +533,7 @@ app.get('/api/admin/reports', requireUser, requireAdmin, async (req,res) => {
   const requestedDays=Math.floor((Date.parse(`${to.data}T00:00:00Z`)-Date.parse(`${from.data}T00:00:00Z`))/86400000)+1,hoursByDay=new Map((hoursResult.data||[]).map(h=>[h.weekday,h.closed?0:Math.max(0,Number(h.close_time?.slice(0,2))-Number(h.open_time?.slice(0,2)))]));let openHours=0
   for(let i=0;i<requestedDays;i++){const date=new Date(`${from.data}T12:00:00Z`);date.setUTCDate(date.getUTCDate()+i);openHours+=hoursByDay.get(date.getUTCDay())||0}
   const capacity=(courtsResult.data||[]).length*openHours
-  const result={from:from.data,to:to.data,bookingCount:bookings.filter(b=>b.status==='CONFIRMED').length,cancellationCount:bookings.filter(b=>b.status==='CANCELLED').length,averageBookingValue:bookings.filter(b=>b.status==='CONFIRMED').length?bookedRevenue/bookings.filter(b=>b.status==='CONFIRMED').length:0,bookedRevenue,confirmedRevenue,reconciliationDifference:bookedRevenue-confirmedRevenue,occupancyHours:courtRows.reduce((s,c)=>s+c.bookedHours,0),utilization:capacity?courtRows.reduce((s,c)=>s+c.bookedHours,0)/capacity:0,cancellationRate:bookings.length?bookings.filter(b=>b.status==='CANCELLED').length/bookings.length:0,courts:courtRows,paymentMethods,statusTotals:{confirmed:bookings.filter(b=>b.status==='CONFIRMED').length,cancelled:bookings.filter(b=>b.status==='CANCELLED').length,holds:bookings.filter(b=>b.status==='HOLD').length},bookings,payments}
+  const result={from:from.data,to:to.data,bookingCount:bookings.filter(b=>b.status==='CONFIRMED').length,cancellationCount:bookings.filter(b=>b.status==='CANCELLED').length,bookedRevenue,confirmedRevenue,reconciliationDifference:bookedRevenue-confirmedRevenue,occupancyHours:courtRows.reduce((s,c)=>s+c.bookedHours,0),utilization:capacity?courtRows.reduce((s,c)=>s+c.bookedHours,0)/capacity:0,cancellationRate:bookings.length?bookings.filter(b=>b.status==='CANCELLED').length/bookings.length:0,courts:courtRows,paymentMethods,statusTotals:{confirmed:bookings.filter(b=>b.status==='CONFIRMED').length,cancelled:bookings.filter(b=>b.status==='CANCELLED').length,holds:bookings.filter(b=>b.status==='HOLD').length},bookings,payments}
   res.json(result)
 })
 app.get('/api/admin/customers', requireUser, requireAdmin, async (req,res)=>{
@@ -609,6 +616,10 @@ app.get('/api/admin/revenue', requireUser, requireAdmin, async (req, res) => {
 })
 
 app.use('/api', (req, res) => res.status(404).json({ error: `No API route for ${req.method} ${req.path}.` }))
+app.use((error, _req, res, _next) => {
+  console.error('Unhandled API error:', error)
+  res.status(500).json({ error: process.env.NODE_ENV === 'production' ? 'The server could not complete this request. Check the API logs.' : error?.message || 'The server could not complete this request.' })
+})
 
 if (process.env.VERCEL !== '1') app.listen(port, '0.0.0.0', () => console.log(`Pickle Me Court API listening on ${port}`))
 
