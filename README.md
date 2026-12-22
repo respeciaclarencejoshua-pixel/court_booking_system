@@ -7,7 +7,7 @@ A single-venue pickleball booking starter: React and Vite frontend, Node.js API,
 1. Use Node.js 22 or newer and create a Supabase project.
 2. Copy `.env.example` to `.env`. Set the Supabase URL and **publishable/anon key** in `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`; set the same URL and a **server-only service-role or secret key** in `SUPABASE_URL` and either `SUPABASE_SERVICE_ROLE_KEY` or `SUPABASE_SECRET_KEY`. Never expose a secret key as a `VITE_` variable.
 3. Apply every SQL file in `supabase/migrations` in filename order in Supabase SQL Editor. The later migrations create the admin booking, payment, and reporting functions; applying only `0001_booking_system.sql` leaves those operations unavailable. Enable email confirmation in Supabase Auth.
-4. Install and start: `npm install`, then `npm run dev`. Open `http://localhost:5173`; the Cloudflare Vite plugin runs the local Worker API there too. The standalone Node API remains available with `npm run dev:api`.
+4. Install and start: `npm install`, then `npm run dev`. Open `http://localhost:5173`; this starts the Vite frontend and the standalone Express API together, with `/api` requests proxied to port 3001. Run `npm run dev:web` and `npm run dev:api` separately only if you prefer two terminals.
 
 Without Supabase credentials the marketing and booking screens load, but account, booking, and API actions are intentionally disabled.
 
@@ -38,7 +38,7 @@ Booking confirmations are sent through the Mailgun API after an online payment i
 
 Account-verification emails are sent by Supabase Auth, so configure Mailgun as custom SMTP in **Supabase Dashboard → Authentication → SMTP Settings**: host `smtp.mailgun.org`, port `587`, the Mailgun domain's SMTP username and SMTP password, and a sender address on that domain. The SMTP password is separate from the Mailgun API key. Keep **Confirm email** enabled under Auth Providers. In **URL Configuration**, set the production Site URL and allow the site's redirect URLs; local development also needs `http://localhost:5173/**`. Signup verification links return to the current site origin.
 
-For a branded verification email, open **Authentication → Email Templates → Confirm signup**. Set the subject to `Confirm your email | Pickle Me Court`, then replace the email body with [`supabase/templates/confirm-signup.html`](./supabase/templates/confirm-signup.html). Keep Supabase's `{{ .ConfirmationURL }}` variable intact so the verification button and fallback link work.
+For a branded verification email, open **Authentication → Email Templates → Confirm signup**. Set the subject to `Welcome to Pickle Me Court — confirm your email`, then replace the email body with [`supabase/templates/confirm-signup.html`](./supabase/templates/confirm-signup.html). Keep Supabase's `{{ .ConfirmationURL }}` variable intact so the verification button and fallback link work.
 
 Mailgun sandbox domains can only deliver to authorized recipient addresses. For real customers, verify a sending domain and publish its required DNS records in Mailgun before relying on delivery. Do not paste API or SMTP credentials into source control or chat.
 

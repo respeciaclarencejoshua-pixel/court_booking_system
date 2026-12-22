@@ -37,7 +37,8 @@
 .month-day.past-day{background:#fff7f6}.month-day.past-day .month-day-number{color:#a64039}.month-day.past-day:not(.selected):hover{background:#fff0ee}.month-day.past-day .month-event.past-booking{background:#fbe4e1;color:#9a342d}.month-day.current-day:not(.selected) .month-day-number{background:#e5f0d9;color:#456c31}.month-day.selected .month-day-number{background:#55833b;color:#fff}.month-day.past-day.current-day .month-day-number{background:#b94b42;color:#fff}
 .month-day{height:clamp(126px,14vw,158px);padding:8px}.month-day-number{width:28px;height:28px;margin-bottom:8px;font-size:12px}.month-day-events{gap:4px}.month-event{padding:5px 7px;border-radius:5px;font-size:10px;line-height:1.35}.month-day-events>small.month-more{padding:4px 6px;border-radius:4px;background:#edf3e7;color:#4c7137;font-size:9px;font-weight:700}.month-day.past-day .month-event{background:#fbe7e4;color:#963d35}.month-day.past-day .month-more{background:#f8e5e2;color:#963d35}@media(max-width:700px){.month-day{height:100px;padding:5px}.month-day-number{width:24px;height:24px;margin-bottom:5px;font-size:10px}.month-event{padding:3px 4px;font-size:8px}}
 .google-calendar-grid{--calendar-time-column:56px}
-.google-calendar-grid:after{content:"12:00 AM";position:sticky;left:0;z-index:2;display:block;height:72px;padding:0 calc(100% - var(--calendar-time-column)) 0 0;box-sizing:border-box;border-top:1px solid #dadce0;background:#fff;color:#70757a;font-size:9px;text-align:right;white-space:nowrap;grid-column:1/-1;transform:translateY(-7px)}
+.google-calendar-grid:after{content:"7:00 AM";position:sticky;left:0;z-index:2;display:block;height:72px;padding:0 calc(100% - var(--calendar-time-column)) 0 0;box-sizing:border-box;border-top:1px solid #dadce0;background:#fff;color:#70757a;font-size:9px;text-align:right;white-space:nowrap;grid-column:1/-1;transform:translateY(-7px)}
+.calendar-hour-label small{display:block;color:#9a7740;font-size:7px;line-height:1.2}
 @media(max-width:760px){.google-calendar-grid{--calendar-time-column:50px}}
 .reference-booking .date-controls button{width:34px;height:34px;border:1px solid #ff6a1f;background:#fff3eb;color:#013230;border-radius:7px}.reference-booking .date-controls button:hover{background:#ff6a1f;color:white}.reference-booking .availability-cell.past-slot{background:#eee9df!important;border-color:#e3dacb!important;color:#a19786!important}.reference-booking .availability-cell.past-slot small{color:#a19786!important}
 .reference-booking .availability-cell.confirmed-booking{background:#dcebd3!important;border-color:#bad3a9!important;color:#365c2b!important;font-weight:700}
@@ -52,13 +53,14 @@
 .availability-transaction-overlay.past-slot{border-color:#e3dacb;background:#eee9df;color:#948a79}
 .calendar-event{left:calc(var(--event-left,0%) + 3px);width:calc(var(--event-width,100%) - 6px)}
 .calendar-event-group{display:flex;flex-direction:column;align-items:stretch;gap:0;padding:0;border:1px solid currentColor;border-radius:4px;overflow:hidden}
-.calendar-event-group-summary{display:grid;gap:2px;flex:none;padding:5px 6px;border-bottom:1px solid #ffffff55}
-.calendar-event-group-summary strong{font-size:9px;line-height:1.2}
-.calendar-event-group-summary span,.calendar-event-group-summary small{font-size:8px;line-height:1.2}
-.calendar-event-contact-toggle{justify-self:start;padding:2px 5px;border:1px solid currentColor;border-radius:3px;background:#ffffff22;color:inherit;font-size:7px;font-weight:600}
-.calendar-event-contact-details{display:grid;gap:2px;padding:3px 5px;border-radius:3px;background:#00000014}
+.calendar-event-group-summary{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;gap:3px 8px;flex:none;padding:5px 6px;border-bottom:1px solid #ffffff55}
+.calendar-event-group-main{display:grid;gap:2px;min-width:0}
+.calendar-event-group-main strong,.calendar-event-group-main span,.calendar-event-group-main small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.calendar-event-group-main strong{font-size:9px;line-height:1.2}
+.calendar-event-group-main span,.calendar-event-group-main small{font-size:8px;line-height:1.2}
+.calendar-event-contact-details{display:grid;align-content:start;gap:2px;min-width:0;padding:3px 5px;border-radius:3px;background:#00000014}
 .calendar-event-contact-details span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.calendar-event-contact-details span strong{display:inline-block;min-width:34px}
+.calendar-event-contact-details span strong{display:inline-block;min-width:34px;font-size:7px}
 .calendar-event-contact-error{white-space:normal;color:#7d1b1b}
 .calendar-event-group-items{display:flex;flex:1;flex-direction:column;min-height:0}
 .calendar-event-group-item{display:flex;flex:1 1 0;align-items:center;justify-content:space-between;gap:5px;min-height:0;width:100%;padding:3px 6px;border:0;border-top:1px solid #ffffff55;border-radius:0;background:transparent;color:inherit;text-align:left;font-size:8px;line-height:1.2;overflow:hidden}
@@ -72,21 +74,48 @@
 .calendar-day-toolbar{display:none}
 .admin-toolbar:has(.calendar-period-label){display:grid;grid-template-columns:repeat(12,minmax(0,1fr));align-items:center;gap:8px}
 .admin-toolbar:has(.calendar-period-label)>:nth-child(1){grid-column:span 2;width:100%;min-width:0}
-.admin-toolbar:has(.calendar-period-label)>:nth-child(2),.admin-toolbar:has(.calendar-period-label)>:nth-child(3),.admin-toolbar:has(.calendar-period-label)>:nth-child(4){grid-column:span 1;min-width:0;justify-content:center}
-.admin-toolbar:has(.calendar-period-label)>:nth-child(5){grid-column:span 3;min-width:0;margin:0;font-size:14px;line-height:1.25}
-.admin-toolbar:has(.calendar-period-label)>:nth-child(6){grid-column:span 4;justify-self:end;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}
-.admin-toolbar:has(.calendar-period-label)>:nth-child(7),.admin-toolbar:has(.calendar-period-label)>:nth-child(8),.admin-toolbar:has(.calendar-period-label)>:nth-child(9){grid-column:span 2;width:100%;min-width:0}
-.admin-toolbar:has(.calendar-period-label)>:nth-child(10){grid-column:span 4;width:100%;min-width:0}
-.admin-toolbar:has(.calendar-period-label)>:nth-child(11){grid-column:span 2;min-width:0;justify-content:center}
+.admin-toolbar:has(.calendar-period-label)>:nth-child(2){grid-column:span 1;min-width:0;justify-content:center}
+.admin-toolbar:has(.calendar-period-label)>:nth-child(3){grid-column:span 6;min-width:0}
+.admin-toolbar:has(.calendar-period-label)>:nth-child(4){grid-column:span 3;justify-self:end;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.admin-toolbar:has(.calendar-period-label)>:nth-child(5),.admin-toolbar:has(.calendar-period-label)>:nth-child(6),.admin-toolbar:has(.calendar-period-label)>:nth-child(7){grid-column:span 2;width:100%;min-width:0}
+.admin-toolbar:has(.calendar-period-label)>:nth-child(8){grid-column:span 4;width:100%;min-width:0}
+.admin-toolbar:has(.calendar-period-label)>:nth-child(9){grid-column:span 2;min-width:0;justify-content:center}
 .admin-toolbar:has(.calendar-period-label) input,.admin-toolbar:has(.calendar-period-label) select{width:100%;min-width:0}
+.calendar-period-navigation{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:7px;min-width:0}
+.calendar-period-navigation .calendar-period-label{display:block;min-width:0;margin:0;overflow:hidden;text-align:center;text-overflow:ellipsis;white-space:nowrap}
+.calendar-nav-button{display:inline-flex;min-height:36px;align-items:center;justify-content:center;gap:5px;padding:0 10px;border:1px solid transparent;border-radius:7px;font-size:11px;font-weight:700;white-space:nowrap;cursor:pointer;transition:background .15s,color .15s,border-color .15s}
+.calendar-nav-button.previous{border-color:#ffc29e;background:#fff0e7;color:#9a3e10}
+.admin-selection-summary{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;align-items:stretch}
+.admin-selection-summary .admin-selection-copy{min-width:0;margin:0}
+.admin-selection-copy>span{font-size:10px;font-weight:700;color:#3e503b}
+.admin-selection-copy>strong{font-size:16px}
+.move-selection-list{display:grid;gap:5px;margin-top:3px}
+.move-selection-list small{font-size:9px;line-height:1.45;color:#596756}
+.multi-selection-summary>.admin-selection-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.multi-selection-summary>.admin-selection-actions .clear-selection,.multi-selection-summary>.admin-selection-actions .admin-slot-action{flex:1 1 0;min-width:0;min-height:34px;height:34px;justify-content:center;white-space:nowrap}
+.multi-selection-summary>.admin-selection-actions .action-move-start{flex-basis:100%}
+.admin-selection-actions .action-cancel-move{border-color:#f0d3cd;background:#fff0ed;color:#9b4b40}
+.admin-selection-actions .action-cancel-move:hover:not(:disabled){background:#ffe5e0;border-color:#e6bdb4}
+.calendar-event.customer-color{background:hsl(var(--booking-hue) 68% 91%);color:hsl(var(--booking-hue) 54% 28%);box-shadow:inset 3px 0 hsl(var(--booking-hue) 54% 74%)}
+.calendar-event.customer-color.past-booking{background:hsl(var(--booking-hue) 68% 88%)!important;color:hsl(var(--booking-hue) 54% 28%)!important;box-shadow:inset 3px 0 hsl(var(--booking-hue) 54% 70%)!important;opacity:1}
+.month-event.customer-color{background:hsl(var(--booking-hue) 68% 91%);color:hsl(var(--booking-hue) 54% 28%)}
+.month-event.customer-color.hold{box-shadow:inset 3px 0 #e2aa2e}
+.month-day.past-day .month-event.customer-color.past-booking{background:hsl(var(--booking-hue) 68% 88%)!important;color:hsl(var(--booking-hue) 54% 28%)!important}
+.calendar-event.customer-color.hold{border-color:#e2aa2e;box-shadow:inset 3px 0 #e2aa2e}
+.calendar-color-note{display:flex;align-items:center;gap:6px;margin:9px 0;padding:7px 9px;border:1px solid #e5ebdf;border-radius:6px;background:#fbfcfa;color:#788478;font-size:9px}
+.calendar-color-note span{color:#405c31;font-weight:700}
+@media(max-width:700px){.multi-selection-summary>.admin-selection-actions .clear-selection,.multi-selection-summary>.admin-selection-actions .admin-slot-action{flex-basis:calc(50% - 4px)}.multi-selection-summary>.admin-selection-actions .action-move-start{flex-basis:100%}}
+.calendar-nav-button.next{border-color:#013b36;background:#013b36;color:#fff}
+.calendar-nav-button.previous:hover,.calendar-nav-button.next:hover{border-color:#ff6a1f;background:#ff6a1f;color:#fff}
+.calendar-nav-button:focus-visible{outline:3px solid #ffb184;outline-offset:2px}
 @media(max-width:760px){
  .admin-toolbar:has(.calendar-period-label){grid-template-columns:repeat(6,minmax(0,1fr))}
  .admin-toolbar:has(.calendar-period-label)>:nth-child(1){grid-column:span 3}
- .admin-toolbar:has(.calendar-period-label)>:nth-child(2),.admin-toolbar:has(.calendar-period-label)>:nth-child(3),.admin-toolbar:has(.calendar-period-label)>:nth-child(4){grid-column:span 1}
- .admin-toolbar:has(.calendar-period-label)>:nth-child(5),.admin-toolbar:has(.calendar-period-label)>:nth-child(6){grid-column:span 6;justify-self:start}
- .admin-toolbar:has(.calendar-period-label)>:nth-child(7),.admin-toolbar:has(.calendar-period-label)>:nth-child(8),.admin-toolbar:has(.calendar-period-label)>:nth-child(9){grid-column:span 2}
- .admin-toolbar:has(.calendar-period-label)>:nth-child(10){grid-column:span 4}
- .admin-toolbar:has(.calendar-period-label)>:nth-child(11){grid-column:span 2}
+ .admin-toolbar:has(.calendar-period-label)>:nth-child(2){grid-column:span 3}
+ .admin-toolbar:has(.calendar-period-label)>:nth-child(3),.admin-toolbar:has(.calendar-period-label)>:nth-child(4){grid-column:span 6;justify-self:start}
+ .admin-toolbar:has(.calendar-period-label)>:nth-child(5),.admin-toolbar:has(.calendar-period-label)>:nth-child(6),.admin-toolbar:has(.calendar-period-label)>:nth-child(7){grid-column:span 2}
+ .admin-toolbar:has(.calendar-period-label)>:nth-child(8){grid-column:span 4}
+ .admin-toolbar:has(.calendar-period-label)>:nth-child(9){grid-column:span 2}
 }
 .booking-group-card{align-items:center;gap:12px}
 .booking-group-card>div:first-child{min-width:0}
@@ -106,3 +135,20 @@
 .transaction-payment-actions{display:flex;flex-wrap:wrap;gap:6px}
 .transaction-payment-actions .small-action{min-height:27px}
 @media(max-width:560px){.transaction-payment-item{grid-template-columns:minmax(0,1fr) auto}.transaction-payment-actions{grid-column:1/-1}}
+.transaction-group-card.is-pending{border-left-color:#d19a22;background:linear-gradient(110deg,#fff9e9,#fff 45%)}
+.transaction-group-card.is-expired{border-left-color:#cf3f3f;background:linear-gradient(110deg,#fff1f1,#fff 45%)}
+.transaction-group-status{display:flex;align-items:center;flex-wrap:wrap;gap:6px}
+.transaction-status-badge{display:inline-flex;align-items:center;width:fit-content;padding:3px 7px;border:1px solid transparent;border-radius:999px;font-size:8px;font-weight:700;line-height:1.2}
+.transaction-status-badge.pending{border-color:#f0d48a;background:#fff2cc;color:#805600}
+.transaction-status-badge.expired{border-color:#f1b3b3;background:#fde4e4;color:#a52a2a}
+.transaction-status-badge.confirmed{border-color:#cfe4b1;background:#edf7df;color:#456c22}
+.transaction-status-badge.neutral{border-color:#dce1dc;background:#f2f4f2;color:#566156}
+.report-payment-status{display:inline-flex;align-items:center;gap:6px;border:1px solid currentColor;font-size:9px;font-weight:700;letter-spacing:.02em;line-height:1.2}
+.report-payment-status:before{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:currentColor}
+.report-payment-status.status-confirmed{border-color:#cfe4b1;background:#edf7e5;color:#456c22}
+.report-payment-status.status-pending{border-color:#f0d48a;background:#fff2cc;color:#805600}
+.report-payment-status.status-failed,.report-payment-status.status-review_required{border-color:#efc0bb;background:#fbebea;color:#a33f37}
+.report-payment-status.status-refund_arranged{border-color:#d8c8f0;background:#f3eefb;color:#6846a0}
+.report-table tbody tr{transition:background .15s}
+.report-table tbody tr:hover{background:#f8fbf6}
+.report-table td:last-child{color:#25382b;font-weight:700;white-space:nowrap}

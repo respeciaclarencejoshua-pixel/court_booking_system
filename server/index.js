@@ -320,7 +320,7 @@ app.post('/api/webhooks/paymongo', async (req, res) => {
   }
 })
 app.get('/api/staff/bookings', requireUser, requireStaff, async (req, res) => {
-  const { data, error } = await admin.from('bookings').select('*,profiles!bookings_player_id_fkey(full_name,email),courts(name)').order('booking_date', { ascending: false })
+  const { data, error } = await admin.from('bookings').select('*,profiles!bookings_player_id_fkey(full_name),courts(name)').order('booking_date', { ascending: false })
   if (error) return fail(res, error)
   res.json(data)
 })
@@ -343,7 +343,7 @@ app.patch('/api/staff/requests/:id', requireUser, requireStaff, async (req, res)
   res.json(data)
 })
 app.get('/api/staff/support-messages', requireUser, requireStaff, async (_req, res) => {
-  const { data, error } = await admin.from('support_messages').select('*,profiles(full_name,email)').order('created_at', { ascending: false })
+  const { data, error } = await admin.from('support_messages').select('*,profiles(full_name)').order('created_at', { ascending: false })
   if (error) return fail(res, error)
   res.json(data)
 })
@@ -402,7 +402,7 @@ app.get('/api/admin/bookings', requireUser, requireAdmin, async (req,res) => {
   const from = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).safeParse(req.query.from)
   const to = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).safeParse(req.query.to)
   if (!from.success || !to.success || from.data > to.data) return res.status(400).json({error:'Choose a valid booking date range.'})
-  let query = admin.from('bookings').select('*,profiles!bookings_player_id_fkey(full_name),courts(name),payments(id,amount,status,provider,receipt_reference,created_at)').gte('booking_date',from.data).lte('booking_date',to.data).order('booking_date').order('start_time')
+  let query = admin.from('bookings').select('*,profiles!bookings_player_id_fkey(full_name),courts(name),payments(id,amount,status,provider,receipt_reference,created_at)').gte('booking_date',from.data).lte('booking_date',to.data).neq('status','CANCELLED').order('booking_date').order('start_time')
   if (req.query.status && req.query.status !== 'ALL') query = query.eq('status',req.query.status)
   if (req.query.courtId) query = query.eq('court_id',req.query.courtId)
   const {data,error}=await query.limit(1000)
@@ -516,6 +516,8 @@ app.delete('/api/admin/price-overrides/:id', requireUser, requireAdmin, async (r
   res.json({ok:true})
 })
 app.get('/api/admin/transactions', requireUser, requireAdmin, async (req,res) => {
+  const {error:expiryError}=await admin.rpc('expire_booking_holds')
+  if(expiryError) return fail(res,expiryError,503)
   let query=admin.from('payments').select('*,bookings(id,player_id,guest_name,booking_date,start_time,total_price,status,payment_status,profiles!bookings_player_id_fkey(full_name),courts(name))').order('created_at',{ascending:false}).limit(1000)
   if(req.query.status&&req.query.status!=='ALL') query=query.eq('status',req.query.status)
   const {data,error}=await query
@@ -564,16 +566,19 @@ app.get('/api/admin/reports', requireUser, requireAdmin, async (req,res) => {
     admin.from('bookings').select('id,court_id,booking_date,duration_hours,total_price,status,payment_status,guest_name,player:profiles!bookings_player_id_fkey(full_name),courts(name)').gte('booking_date',from.data).lte('booking_date',to.data),
     admin.from('payments').select('id,booking_id,amount,status,provider,receipt_reference,provider_payment_id,created_at,bookings(court_id,booking_date,status,guest_name,player:profiles!bookings_player_id_fkey(full_name),courts(name))').gte('created_at',paymentFrom).lt('created_at',paymentTo).order('created_at',{ascending:false}),
     admin.from('courts').select('id,name').eq('active',true),
-    admin.from('operating_hours').select('open_time,close_time,closed')
+    admin.from('operating_hours').select('weekday,open_time,close_time,closed')
   ])
   const failed=[bookingsResult,paymentsResult,courtsResult,hoursResult].find(x=>x.error);if(failed)return fail(res,failed.error)
   const bookings=bookingsResult.data||[],payments=paymentsResult.data||[],confirmed=payments.filter(p=>p.status==='CONFIRMED'),confirmedRevenue=confirmed.reduce((sum,p)=>sum+Number(p.amount),0),bookedRevenue=bookings.filter(b=>b.status==='CONFIRMED').reduce((sum,b)=>sum+Number(b.total_price),0)
   const courtRows=(courtsResult.data||[]).map(c=>{const cb=bookings.filter(b=>b.court_id===c.id),cp=confirmed.filter(p=>p.bookings?.court_id===c.id);return {courtId:c.id,court:c.name,bookings:cb.filter(b=>b.status==='CONFIRMED').length,cancellations:cb.filter(b=>b.status==='CANCELLED').length,bookedRevenue:cb.filter(b=>b.status==='CONFIRMED').reduce((s,b)=>s+Number(b.total_price),0),confirmedRevenue:cp.reduce((s,p)=>s+Number(p.amount),0),bookedHours:cb.filter(b=>b.status==='CONFIRMED').reduce((s,b)=>s+Number(b.duration_hours),0)}})
   const paymentMethods={};for(const p of confirmed){const method=p.provider?.startsWith('STAFF_RECORDED:')?p.provider.slice('STAFF_RECORDED:'.length):p.provider;paymentMethods[method]=(paymentMethods[method]||0)+Number(p.amount)}
-  const requestedDays=Math.floor((Date.parse(`${to.data}T00:00:00Z`)-Date.parse(`${from.data}T00:00:00Z`))/86400000)+1,hoursByDay=new Map((hoursResult.data||[]).map(h=>[h.weekday,h.closed?0:Math.max(0,Number(h.close_time?.slice(0,2))-Number(h.open_time?.slice(0,2)))]));let openHours=0
+  const requestedDays=Math.floor((Date.parse(`${to.data}T00:00:00Z`)-Date.parse(`${from.data}T00:00:00Z`))/86400000)+1
+  const timeToHours=value=>{const [hour=0,minute=0]=String(value||'00:00').slice(0,5).split(':').map(Number);return hour+minute/60}
+  const hoursByDay=new Map((hoursResult.data||[]).map(h=>{const open=timeToHours(h.open_time),close=timeToHours(h.close_time);return [h.weekday,h.closed?0:Math.max(0,(close<=open?close+24:close)-open)]}))
+  let openHours=0
   for(let i=0;i<requestedDays;i++){const date=new Date(`${from.data}T12:00:00Z`);date.setUTCDate(date.getUTCDate()+i);openHours+=hoursByDay.get(date.getUTCDay())||0}
   const capacity=(courtsResult.data||[]).length*openHours
-  const result={from:from.data,to:to.data,bookingCount:bookings.filter(b=>b.status==='CONFIRMED').length,cancellationCount:bookings.filter(b=>b.status==='CANCELLED').length,bookedRevenue,confirmedRevenue,reconciliationDifference:bookedRevenue-confirmedRevenue,occupancyHours:courtRows.reduce((s,c)=>s+c.bookedHours,0),utilization:capacity?courtRows.reduce((s,c)=>s+c.bookedHours,0)/capacity:0,cancellationRate:bookings.length?bookings.filter(b=>b.status==='CANCELLED').length/bookings.length:0,courts:courtRows,paymentMethods,statusTotals:{confirmed:bookings.filter(b=>b.status==='CONFIRMED').length,cancelled:bookings.filter(b=>b.status==='CANCELLED').length,holds:bookings.filter(b=>b.status==='HOLD').length},bookings,payments}
+  const result={from:from.data,to:to.data,bookingCount:bookings.filter(b=>b.status==='CONFIRMED').length,cancellationCount:bookings.filter(b=>b.status==='CANCELLED').length,bookedRevenue,confirmedRevenue,reconciliationDifference:bookedRevenue-confirmedRevenue,occupancyHours:courtRows.reduce((s,c)=>s+c.bookedHours,0),utilization:capacity?Math.min(1,courtRows.reduce((s,c)=>s+c.bookedHours,0)/capacity):0,cancellationRate:bookings.length?bookings.filter(b=>b.status==='CANCELLED').length/bookings.length:0,courts:courtRows,paymentMethods,statusTotals:{confirmed:bookings.filter(b=>b.status==='CONFIRMED').length,cancelled:bookings.filter(b=>b.status==='CANCELLED').length,holds:bookings.filter(b=>b.status==='HOLD').length},bookings,payments}
   res.json(result)
 })
 app.get('/api/admin/customers', requireUser, requireAdmin, async (req,res)=>{
