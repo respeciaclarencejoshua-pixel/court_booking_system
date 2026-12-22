@@ -4,6 +4,7 @@ import cors from 'cors'
 import { z } from 'zod'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { admin, requireAdmin, requireStaff, requireUser } from './lib/supabase.js'
+import { sendConfirmedBookingEmails } from './lib/booking-email.js'
 
 const app = express()
 const port = Number(process.env.API_PORT || 3001)
@@ -14,9 +15,18 @@ app.use(express.json({ limit: '100kb', verify: (req, _res, buffer) => { if (req.
 
 const fail = (res, error, status = 400) => res.status(status).json({ error: error?.message || 'The request could not be completed.' })
 const asyncRoute = handler => (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next)
+async function trySendBookingConfirmationEmails(bookingIds, source) {
+  try {
+    const result = await sendConfirmedBookingEmails(bookingIds)
+    return { emailStatus: 'queued', emailsQueued: result.sent }
+  } catch (error) {
+    console.error(`${source} booking confirmation email failed:`, error.message)
+    return { emailStatus: 'failed', emailError: error.message }
+  }
+}
 const profileSchema = z.object({ fullName: z.string().min(2).max(100).optional(), phone: z.string().min(7).max(30).optional() })
 const holdSchema = z.object({ courtId: z.string().uuid(), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), startTime: z.string().regex(/^\d{2}:\d{2}$/), durationHours: z.number().int().min(1).max(4) })
-const batchHoldSchema = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), durationHours: z.number().int().min(1).max(4), slots: z.array(z.object({ courtId: z.string().uuid(), startTime: z.string().regex(/^\d{2}:\d{2}$/) })).min(1).max(20) })
+const batchHoldSchema = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), durationHours: z.number().int().min(1).max(4), slots: z.array(z.object({ courtId: z.string().uuid(), startTime: z.string().regex(/^\d{2}:\d{2}$/), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional() })).min(1).max(20) })
 const groupPaymentSchema = z.object({ bookingIds: z.array(z.string().uuid()).min(1).max(20) })
 const paymongoMethods = new Set(['qrph', 'gcash', 'paymaya', 'grab_pay', 'shopee_pay', 'card', 'dob', 'brankas', 'billease'])
 
@@ -69,25 +79,34 @@ app.get('/api/availability', async (req, res) => {
   if (settingsError) return fail(res, settingsError, 503)
   const timeZone = settings?.timezone || 'Asia/Manila'
   const dayStart = zonedTimeToUtc(date, '00:00:00', timeZone)
+  const previousDate = new Date(`${date}T12:00:00Z`)
+  previousDate.setUTCDate(previousDate.getUTCDate() - 1)
+  const previousDateKey = previousDate.toISOString().slice(0, 10)
   const nextDate = new Date(`${date}T12:00:00Z`)
   nextDate.setUTCDate(nextDate.getUTCDate() + 1)
   const nextDateKey = nextDate.toISOString().slice(0, 10)
-  const dayEnd = zonedTimeToUtc(nextDateKey, '00:00:00', timeZone)
-  const [courtsResult, hoursResult, exceptionResult, bookingsResult, maintenanceResult, pricesResult, rateRulesResult] = await Promise.all([
+  const followingDate = new Date(nextDate)
+  followingDate.setUTCDate(followingDate.getUTCDate() + 1)
+  const followingDateKey = followingDate.toISOString().slice(0, 10)
+  const availabilityEnd = zonedTimeToUtc(followingDateKey, '00:00:00', timeZone)
+  const nextWeekday = nextDate.getUTCDay()
+  const [courtsResult, hoursResult, exceptionResult, nextHoursResult, nextExceptionResult, bookingsResult, maintenanceResult, pricesResult, rateRulesResult] = await Promise.all([
     admin.from('courts').select('id,name,description,price_per_hour').eq('active', true).order('name'),
     admin.from('operating_hours').select('open_time,close_time,closed').eq('weekday', weekday).maybeSingle(),
     admin.from('operating_hour_exceptions').select('open_time,close_time,closed,note').eq('exception_date', date).maybeSingle(),
-    admin.from('bookings').select('id,court_id,booking_date,start_time,duration_hours,status,hold_expires_at').eq('booking_date', date).in('status', ['HOLD', 'CONFIRMED']),
-    admin.from('unavailable_periods').select('id,court_id,starts_at,ends_at').lt('starts_at', dayEnd.toISOString()).gt('ends_at', dayStart.toISOString()),
-    admin.from('court_price_overrides').select('id,court_id,starts_at,ends_at,price_per_hour,reason').lt('starts_at', dayEnd.toISOString()).gt('ends_at', dayStart.toISOString()),
+    admin.from('operating_hours').select('open_time,close_time,closed').eq('weekday', nextWeekday).maybeSingle(),
+    admin.from('operating_hour_exceptions').select('open_time,close_time,closed,note').eq('exception_date', nextDateKey).maybeSingle(),
+    admin.from('bookings').select('id,court_id,booking_date,start_time,duration_hours,status,hold_expires_at').in('booking_date', [previousDateKey, date, nextDateKey]).in('status', ['HOLD', 'CONFIRMED']),
+    admin.from('unavailable_periods').select('id,court_id,starts_at,ends_at').lt('starts_at', availabilityEnd.toISOString()).gt('ends_at', dayStart.toISOString()),
+    admin.from('court_price_overrides').select('id,court_id,starts_at,ends_at,price_per_hour,reason').lt('starts_at', availabilityEnd.toISOString()).gt('ends_at', dayStart.toISOString()),
     admin.from('court_rate_rules').select('id,court_id,start_time,end_time,price_per_hour,weekdays').order('start_time'),
   ])
-  const failed = [courtsResult, hoursResult, exceptionResult, bookingsResult, maintenanceResult, pricesResult, rateRulesResult].find(result => result.error)
+  const failed = [courtsResult, hoursResult, exceptionResult, nextHoursResult, nextExceptionResult, bookingsResult, maintenanceResult, pricesResult, rateRulesResult].find(result => result.error)
   if (failed) return fail(res, failed.error, 503)
   const now = Date.now()
   const bookings = (bookingsResult.data || []).filter(row => row.status === 'CONFIRMED' || !row.hold_expires_at || new Date(row.hold_expires_at).getTime() > now)
   res.set('Cache-Control', 'no-store')
-  res.json({ venueName: settings?.venue_name || 'Pickle Me Court', courts: courtsResult.data || [], hours: exceptionResult.data || hoursResult.data || null, timezone: timeZone, bookings, maintenance: maintenanceResult.data || [], priceOverrides: pricesResult.data || [], rateRules: rateRulesResult.data || [], updatedAt: new Date(now).toISOString() })
+  res.json({ venueName: settings?.venue_name || 'Pickle Me Court', courts: courtsResult.data || [], hours: exceptionResult.data || hoursResult.data || null, nextHours: nextExceptionResult.data || nextHoursResult.data || null, timezone: timeZone, bookings, maintenance: maintenanceResult.data || [], priceOverrides: pricesResult.data || [], rateRules: rateRulesResult.data || [], updatedAt: new Date(now).toISOString() })
 })
 
 app.use('/api/profile', requireUser)
@@ -282,7 +301,20 @@ app.post('/api/webhooks/paymongo', async (req, res) => {
     const verifiedPayload = { event_type: attributes.type, livemode, session_id: sessionId, payment_id: payment.id, amount: group.amount, currency: group.currency, payment_method: paymentType }
     const { data: result, error } = await admin.rpc('confirm_paymongo_payment_group', { p_checkout_id: sessionId, p_payment_id: payment.id, p_event_id: event.id, p_payload: verifiedPayload })
     if (error) return fail(res, error, 503)
-    res.json({ received: true, status: result.status })
+    let emailResult = { emailStatus: 'not_sent' }
+    if (result.status === 'CONFIRMED') {
+      const { data: groupItems, error: groupItemsError } = await admin.from('payment_group_items').select('booking_id').eq('payment_group_id', group.id)
+      if (groupItemsError) {
+        console.error('PayMongo confirmed booking email lookup failed:', groupItemsError.message)
+        emailResult = { emailStatus: 'failed', emailError: groupItemsError.message }
+      } else if (!groupItems?.length) {
+        emailResult = { emailStatus: 'failed', emailError: 'No bookings were found for the confirmed payment.' }
+      } else {
+        emailResult = await trySendBookingConfirmationEmails(groupItems.map(item => item.booking_id), 'PayMongo')
+      }
+    }
+    if (emailResult.emailStatus === 'failed') return res.status(503).json({ received: false, status: result.status, ...emailResult })
+    res.json({ received: true, status: result.status, ...emailResult })
   } catch (error) {
     console.error('PayMongo webhook verification failed:', error.message)
     res.status(502).json({ error: 'Payment confirmation could not be verified. PayMongo can retry this webhook.' })
@@ -408,7 +440,10 @@ app.post('/api/admin/bookings', requireUser, requireAdmin, asyncRoute(async (req
   try { result=createWalkIn?await admin.rpc('admin_create_booking_with_contact',{p_actor_id:req.user.id,p_player_id:null,p_guest_name:value.guestName||null,p_guest_phone:value.guestPhone||null,p_guest_email:value.guestEmail||null,p_court_id:value.courtId||null,p_booking_date:value.date||null,p_start_time:value.startTime||null,p_duration_hours:value.durationHours||null,p_reason:value.reason}):await admin.rpc('admin_manage_booking',{p_actor_id:req.user.id,p_action:value.action,p_booking_id:value.bookingId||null,p_player_id:value.playerId||null,p_guest_name:value.guestName||null,p_court_id:value.courtId||null,p_booking_date:value.date||null,p_start_time:value.startTime||null,p_duration_hours:value.durationHours||null,p_reason:value.reason,p_acknowledge_paid_change:value.acknowledgePaidChange}) } catch(error) { console.error('Admin booking RPC failed:',error); return fail(res,error,409) }
   const {data,error}=result
   if(error) return fail(res,error,409)
-  res.json(data)
+  const emailResult = value.action === 'CREATE' && data.status === 'CONFIRMED'
+    ? await trySendBookingConfirmationEmails([data.id], 'Admin-created')
+    : { emailStatus: 'not_applicable' }
+  res.json({ booking: data, ...emailResult })
 }))
 app.get('/api/admin/hours', requireUser, requireAdmin, async (_req,res) => {
   const {data,error}=await admin.from('operating_hours').select('*').order('weekday')
@@ -497,11 +532,17 @@ app.post('/api/admin/transactions/manual-payment', requireUser, requireAdmin, as
   const parsed=manualPaymentSchema.safeParse(req.body)
   if(!parsed.success) return res.status(400).json({error:parsed.error.issues[0].message})
   if(parsed.data.method==='BANK_TRANSFER'&&(!parsed.data.receiptPath||!parsed.data.receiptPath.startsWith(`${req.user.id}/`))) return res.status(400).json({error:'Upload the bank transfer receipt before recording this payment.'})
+  const {data:priorBookings,error:priorError}=await admin.from('bookings').select('id,status').in('id',parsed.data.bookingIds)
+  if(priorError) return fail(res,priorError)
   let result
   try { result=await admin.rpc('admin_record_manual_payment_with_receipt',{p_actor_id:req.user.id,p_booking_ids:parsed.data.bookingIds,p_amount:parsed.data.amount,p_method:parsed.data.method,p_reference:parsed.data.reference,p_staff_note:parsed.data.staffNote,p_receipt_path:parsed.data.receiptPath||null}) } catch(error) { console.error('Manual payment RPC failed:',error); return fail(res,error,409) }
   const {data,error}=result
   if(error) return fail(res,error,409)
-  res.status(201).json(data)
+  const newlyConfirmedIds=(priorBookings||[]).filter(booking=>booking.status==='HOLD').map(booking=>booking.id)
+  const emailResult=newlyConfirmedIds.length
+    ? await trySendBookingConfirmationEmails(newlyConfirmedIds,'Manual payment')
+    : {emailStatus:'not_applicable'}
+  res.status(201).json({payments:data,...emailResult})
 }))
 app.post('/api/admin/transactions/refund', requireUser, requireAdmin, async (req,res) => {
   const parsed=refundSchema.safeParse(req.body)
@@ -570,7 +611,7 @@ app.get('/api/admin/payment-provider-status', requireUser, requireAdmin, async (
   })
 })
 app.get('/api/admin/courts', requireUser, requireAdmin, async (_req, res) => {
-  const { data, error } = await admin.from('courts').select('*').order('name')
+  const { data, error } = await admin.from('courts').select('*').eq('active', true).order('name')
   if (error) return fail(res, error)
   res.json(data)
 })

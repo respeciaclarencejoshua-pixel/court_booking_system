@@ -27,12 +27,26 @@ Compare Xendit and PayMongo for merchant eligibility, GCash/bank/QR coverage, ch
 
 The migration includes staff/admin data structures, audit log, support and booking requests, saved policy snapshots, an optional reminder scheduler, and role-protected API routes. Create the first owner by updating that user's `profiles.role` to `ADMIN` in Supabase SQL Editor. Add staff the same way with `STAFF`; staff cannot access admin settings or revenue endpoints. The owner can manage court prices, active courts, policies, reminder timing, and team roles from Venue settings. Staff can review cancellation requests and see booking/payment review items. Schedule the migration's reminder job if pg_cron is enabled, then connect an email sender to unsent `notification_log` entries. Phone verification and provider-specific checkout still need deployment configuration before production use. Rescheduling approval records its decision and note; staff should create and link the replacement booking as part of that workflow.
 
+## Email setup
+
+Booking confirmations are sent through the Mailgun API after an online payment is confirmed, a staff payment confirms a held booking, or an admin creates a confirmed booking. Add these server-only values to `.env` locally and to the API deployment environment:
+
+- `MAILGUN_API_KEY` — a Mailgun API key; never use a `VITE_` variable.
+- `MAILGUN_DOMAIN` — the sending domain shown in Mailgun.
+- `MAILGUN_FROM` — a verified sender, such as `Pickle Me Court <bookings@your-domain.com>`.
+- `MAILGUN_API_BASE_URL` — `https://api.mailgun.net` for the US region, or `https://api.eu.mailgun.net` for EU.
+
+Account-verification emails are sent by Supabase Auth, so configure Mailgun as custom SMTP in **Supabase Dashboard → Authentication → SMTP Settings**: host `smtp.mailgun.org`, port `587`, the Mailgun domain's SMTP username and SMTP password, and a sender address on that domain. The SMTP password is separate from the Mailgun API key. Keep **Confirm email** enabled under Auth Providers. In **URL Configuration**, set the production Site URL and allow the site's redirect URLs; local development also needs `http://localhost:5173/**`. Signup verification links return to the current site origin.
+
+Mailgun sandbox domains can only deliver to authorized recipient addresses. For real customers, verify a sending domain and publish its required DNS records in Mailgun before relying on delivery. Do not paste API or SMTP credentials into source control or chat.
+
 ## Useful commands
 
 - `npm run dev` — Vite and Node API with reload
 - `npm run build` — production frontend build
 - `npm start` — API server
 - `npm run check` — Node syntax checks
+- `node --test server/lib/mailgun.test.js` — booking email and Mailgun API tests
 
 Do not deploy until RLS is reviewed against your operational workflow, provider webhooks are fully implemented, Supabase Auth redirects are configured, and live booking/payment flows are verified.
 
