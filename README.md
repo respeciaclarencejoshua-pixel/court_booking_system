@@ -7,7 +7,7 @@ A single-venue pickleball booking starter: React and Vite frontend, Node.js API,
 1. Use Node.js 22 or newer and create a Supabase project.
 2. Copy `.env.example` to `.env`. Set the Supabase URL and **publishable/anon key** in `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`; set the same URL and a **server-only service-role or secret key** in `SUPABASE_URL` and either `SUPABASE_SERVICE_ROLE_KEY` or `SUPABASE_SECRET_KEY`. Never expose a secret key as a `VITE_` variable.
 3. Apply every SQL file in `supabase/migrations` in filename order in Supabase SQL Editor. The later migrations create the admin booking, payment, and reporting functions; applying only `0001_booking_system.sql` leaves those operations unavailable. Enable email confirmation in Supabase Auth.
-4. Install and start: `npm install`, then `npm run dev`. Open `http://localhost:5173` (API: `http://localhost:3001/api/health`).
+4. Install and start: `npm install`, then `npm run dev`. Open `http://localhost:5173`; the Cloudflare Vite plugin runs the local Worker API there too. The standalone Node API remains available with `npm run dev:api`.
 
 Without Supabase credentials the marketing and booking screens load, but account, booking, and API actions are intentionally disabled.
 
@@ -17,7 +17,7 @@ Deploy from this project directory so Vercel detects the root `api/` functions a
 
 ## Docker development
 
-After creating `.env`, run `docker compose up --build` and open `http://localhost:5173`. The container runs Vite and the watched Node API together. Stop with `docker compose down`.
+After creating `.env`, run `docker compose up --build` and open `http://localhost:5173`. The Vite development server runs the site and local Worker API together. Stop with `docker compose down`.
 
 ## Booking and payments
 
@@ -38,11 +38,25 @@ Booking confirmations are sent through the Mailgun API after an online payment i
 
 Account-verification emails are sent by Supabase Auth, so configure Mailgun as custom SMTP in **Supabase Dashboard → Authentication → SMTP Settings**: host `smtp.mailgun.org`, port `587`, the Mailgun domain's SMTP username and SMTP password, and a sender address on that domain. The SMTP password is separate from the Mailgun API key. Keep **Confirm email** enabled under Auth Providers. In **URL Configuration**, set the production Site URL and allow the site's redirect URLs; local development also needs `http://localhost:5173/**`. Signup verification links return to the current site origin.
 
+For a branded verification email, open **Authentication → Email Templates → Confirm signup**. Set the subject to `Confirm your email | Pickle Me Court`, then replace the email body with [`supabase/templates/confirm-signup.html`](./supabase/templates/confirm-signup.html). Keep Supabase's `{{ .ConfirmationURL }}` variable intact so the verification button and fallback link work.
+
 Mailgun sandbox domains can only deliver to authorized recipient addresses. For real customers, verify a sending domain and publish its required DNS records in Mailgun before relying on delivery. Do not paste API or SMTP credentials into source control or chat.
+
+## Full-stack Cloudflare deployment
+
+The Cloudflare Vite plugin builds the React site and an API Worker. The Worker adapts the existing Express API using Cloudflare's Node.js HTTP server compatibility, so the existing API routes can remain in place. Keep the current Vercel deployment until the Cloudflare deployment passes the checks below.
+
+1. In Cloudflare Workers & Pages, connect this Git repository and use the repository root. Set the build command to `npm run build` and the deploy command to `npx wrangler deploy`. The root `wrangler.jsonc` configures the Worker and routes `/api/*` to it; the Vite build produces the deployment config and client assets.
+2. In the Cloudflare project's **Build variables**, set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`. These are public frontend settings, not secrets.
+3. In the deployed Worker's **Settings → Variables and Secrets**, add server-only values: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` (or `SUPABASE_SECRET_KEY`), `WEB_ORIGIN` (the exact `https://…workers.dev` site URL), and the Mailgun variables from `.env.example`. Add `PAYMONGO_SECRET_KEY` and `PAYMONGO_WEBHOOK_SECRET` only when enabling checkout. Never put service-role keys or provider secrets in `VITE_` variables or `wrangler.jsonc`.
+4. Deploy once, copy the exact `workers.dev` URL, set it as `WEB_ORIGIN`, and redeploy. In Supabase **Authentication → URL Configuration**, set the Site URL to that address and add `https://<your-workers.dev-host>/**` to the redirect allow list. Keep the existing Mailgun SMTP settings and **Confirm email** enabled.
+5. Test `https://<your-workers.dev-host>/api/health` and verify it returns `{"status":"ok","configured":true}`. Then test signup/verification, booking holds, admin routes, and booking confirmation emails. Update the PayMongo webhook URL to `https://<your-workers.dev-host>/api/webhooks/paymongo` if using PayMongo.
+6. Only after those checks pass should you switch your public domain or stop using Vercel. Mailgun sandbox recipients are still restricted until Mailgun approves a verified sending domain.
 
 ## Useful commands
 
-- `npm run dev` — Vite and Node API with reload
+- `npm run dev` — Vite and the local Cloudflare Worker API
+- `npm run dev:api` — standalone Node/Express API for local debugging
 - `npm run build` — production frontend build
 - `npm start` — API server
 - `npm run check` — Node syntax checks

@@ -1,5 +1,4 @@
-﻿import 'dotenv/config'
-import express from 'express'
+﻿import express from 'express'
 import cors from 'cors'
 import { z } from 'zod'
 import { createHmac, timingSafeEqual } from 'node:crypto'
@@ -662,6 +661,6 @@ app.use((error, _req, res, _next) => {
   res.status(500).json({ error: process.env.NODE_ENV === 'production' ? 'The server could not complete this request. Check the API logs.' : error?.message || 'The server could not complete this request.' })
 })
 
-if (process.env.VERCEL !== '1') app.listen(port, '0.0.0.0', () => console.log(`Pickle Me Court API listening on ${port}`))
+if (process.env.VERCEL !== '1' && process.env.CLOUDFLARE_WORKERS !== '1') app.listen(port, '0.0.0.0', () => console.log(`Pickle Me Court API listening on ${port}`))
 
 export default app

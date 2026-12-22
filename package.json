@@ -4,11 +4,11 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "concurrently -k -n api,web -c blue,green \"npm:dev:api\" \"npm:dev:web\"",
-    "dev:api": "node --watch server/index.js",
+    "dev": "vite --configLoader runner --host 0.0.0.0",
+    "dev:api": "node --env-file-if-exists=.env --watch server/index.js",
     "dev:web": "vite --configLoader runner --host 0.0.0.0",
     "build": "vite build --configLoader runner",
-    "start": "node server/index.js",
+    "start": "node --env-file-if-exists=.env server/index.js",
     "check": "node --check server/index.js && node --check server/lib/supabase.js",
     "preview": "vite preview --host 0.0.0.0"
   },
@@ -16,7 +16,6 @@
     "@supabase/ssr": "^0.12.7",
     "@supabase/supabase-js": "^2.120.0",
     "cors": "^2.8.5",
-    "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
@@ -24,8 +23,9 @@
     "zod": "^3.24.1"
   },
   "devDependencies": {
+    "@cloudflare/vite-plugin": "1.72.3",
     "@vitejs/plugin-react": "^4.3.4",
-    "concurrently": "^9.1.2",
-    "vite": "^6.0.7"
+    "vite": "^6.0.7",
+    "wrangler": "4.176.2"
   }
 }
