@@ -113,6 +113,7 @@ export function PublicSiteHeader({ page, user, isStaff, isAdmin, isSettings, sho
 }
 
 export default function LandingPage({ user, isStaff, isAdmin, courts, hours, onBook, onSignIn, onSignOut, onMyBookings, onStaff, onSupport, onSettings }) {
+  const landingPageRef = useRef(null)
   const activeCourts = courts.length || 2
   const opening = hours?.open_time ? formatTime(hours.open_time) : '6:00 AM'
   const closing = hours?.close_time ? formatTime(hours.close_time) : '1:00 AM'
@@ -126,7 +127,30 @@ export default function LandingPage({ user, isStaff, isAdmin, courts, hours, onB
   ]
   const courtNames = courts.length ? courts.map(court => court.name) : ['Court 01', 'Court 02']
 
-  return <div className="landing-page" id="top">
+  useEffect(() => {
+    const landingPage = landingPageRef.current
+    if (!landingPage || !('IntersectionObserver' in window) || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+
+    const revealTargets = landingPage.querySelectorAll('main > section, .landing-footer')
+    const observer = new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        if (!entry.isIntersecting) return
+        entry.target.classList.add('landing-revealed')
+        observer.unobserve(entry.target)
+      })
+    }, { threshold: 0.12, rootMargin: '0px 0px -40px 0px' })
+
+    landingPage.classList.add('landing-reveal-enabled')
+    revealTargets.forEach(target => observer.observe(target))
+
+    return () => {
+      observer.disconnect()
+      landingPage.classList.remove('landing-reveal-enabled')
+      revealTargets.forEach(target => target.classList.remove('landing-revealed'))
+    }
+  }, [])
+
+  return <div className="landing-page" id="top" ref={landingPageRef}>
     <PublicSiteHeader page="home" user={user} isStaff={isStaff} isAdmin={isAdmin} onBook={onBook} onSignIn={onSignIn} onSignOut={onSignOut} onMyBookings={onMyBookings} onSupport={onSupport} onStaff={onStaff} onSettings={onSettings}/>
 
     <main>
