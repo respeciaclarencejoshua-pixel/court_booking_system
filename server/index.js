@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { admin, requireAdmin, requireStaff, requireUser } from './lib/supabase.js'
 import { sendConfirmedBookingEmails } from './lib/booking-email.js'
+import { withBookingOwnerGroups } from '../src/lib/booking-calendar.js'
 
 const app = express()
 const port = Number(process.env.API_PORT || 3001)
@@ -95,7 +96,7 @@ app.get('/api/availability', async (req, res) => {
     admin.from('operating_hour_exceptions').select('open_time,close_time,closed,note').eq('exception_date', date).maybeSingle(),
     admin.from('operating_hours').select('open_time,close_time,closed').eq('weekday', nextWeekday).maybeSingle(),
     admin.from('operating_hour_exceptions').select('open_time,close_time,closed,note').eq('exception_date', nextDateKey).maybeSingle(),
-    admin.from('bookings').select('id,court_id,booking_date,start_time,duration_hours,status,hold_expires_at').in('booking_date', [previousDateKey, date, nextDateKey]).in('status', ['HOLD', 'CONFIRMED']),
+    admin.from('bookings').select('id,court_id,booking_date,start_time,duration_hours,status,hold_expires_at,player_id,guest_name,guest_phone,guest_email').in('booking_date', [previousDateKey, date, nextDateKey]).in('status', ['HOLD', 'CONFIRMED']),
     admin.from('unavailable_periods').select('id,court_id,starts_at,ends_at').lt('starts_at', availabilityEnd.toISOString()).gt('ends_at', dayStart.toISOString()),
     admin.from('court_price_overrides').select('id,court_id,starts_at,ends_at,price_per_hour,reason').lt('starts_at', availabilityEnd.toISOString()).gt('ends_at', dayStart.toISOString()),
     admin.from('court_rate_rules').select('id,court_id,start_time,end_time,price_per_hour,weekdays').order('start_time'),
@@ -103,7 +104,7 @@ app.get('/api/availability', async (req, res) => {
   const failed = [courtsResult, hoursResult, exceptionResult, nextHoursResult, nextExceptionResult, bookingsResult, maintenanceResult, pricesResult, rateRulesResult].find(result => result.error)
   if (failed) return fail(res, failed.error, 503)
   const now = Date.now()
-  const bookings = (bookingsResult.data || []).filter(row => row.status === 'CONFIRMED' || !row.hold_expires_at || new Date(row.hold_expires_at).getTime() > now)
+  const bookings = withBookingOwnerGroups((bookingsResult.data || []).filter(row => row.status === 'CONFIRMED' || !row.hold_expires_at || new Date(row.hold_expires_at).getTime() > now))
   res.set('Cache-Control', 'no-store')
   res.json({ venueName: settings?.venue_name || 'Pickle Me Court', courts: courtsResult.data || [], hours: exceptionResult.data || hoursResult.data || null, nextHours: nextExceptionResult.data || nextHoursResult.data || null, timezone: timeZone, bookings, maintenance: maintenanceResult.data || [], priceOverrides: pricesResult.data || [], rateRules: rateRulesResult.data || [], updatedAt: new Date(now).toISOString() })
 })

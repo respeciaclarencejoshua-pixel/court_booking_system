@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState  } from 'react'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clock3, CreditCard, Heart, HelpCircle, LogIn, LogOut, Menu, Minus, Plus, Search, Settings2, ShieldCheck, Sparkles, User, Users, X  } from 'lucide-react'
 import { supabase  } from './lib/supabase.js'
+import { calendarOwnerKey, formatBookingRange, groupConfirmedTransactions, localSlotStart } from './lib/booking-calendar.js'
 
 const dayOptions = Array.from({ length: 7  }, (_, offset) => {
   const day = new Date()
@@ -28,18 +29,9 @@ const formatHourRange = value => {
   const label = hour => `${hour % 12 || 12}${hour < 12 ? 'AM' : 'PM'}`
   return `${label(start)}-${label(end)}`
 }
-const formatBookingRange = (start, end, timeZone) => {
-  const label = value => new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric' }).format(new Date(value)).replace(/\s/g, '')
-  return `BOOKED ${label(start)}-${label(end)}`
-}
 const calendarEventPosition = (booking, courts) => {
   const laneCount = Math.max(1, courts.length), lane = Math.max(0, courts.findIndex(court => court.id === booking.court_id))
   return { '--event-left': `${lane * 100 / laneCount}%`, '--event-width': `${100 / laneCount}%` }
-}
-function calendarOwnerKey(booking) {
-  if (booking.player_id) return `player:${booking.player_id}`
-  if (booking.guest_name?.trim()) return `guest:${booking.guest_name.trim().toLowerCase()}:${booking.guest_phone?.trim().toLowerCase() || ''}:${booking.guest_email?.trim().toLowerCase() || ''}`
-  return `booking:${booking.id}`
 }
 function calendarOwnerColors(bookings) {
   const owners = [...new Set(bookings.filter(booking => booking.status !== 'CANCELLED').map(calendarOwnerKey))].sort()
@@ -273,42 +265,6 @@ function CalendarBookingEvent({ group, courts, past, onEdit, adminFetch, custome
       })}
     </div>
   </div>
-}
-const localSlotStart = (date, time, timeZone) => {
-  const [year, month, day] = date.split('-').map(Number), [hour, minute = '00'] = time.split(':').map(Number)
-  const target = Date.UTC(year, month - 1, day, hour, minute)
-  const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'  }).formatToParts(new Date(target))
-  const local = Object.fromEntries(parts.filter(part => part.type !== 'literal').map(part => [part.type, Number(part.value)]))
-  return new Date(target - (Date.UTC(local.year, local.month - 1, local.day, local.hour, local.minute, local.second) - target))
- }
-function groupConfirmedTransactions(bookings, timeZone) {
-  const byCourt = new Map()
-  const blocks = []
-  for (const booking of bookings) {
-    if (booking.status !== 'CONFIRMED') continue
-    const start = localSlotStart(booking.booking_date, booking.start_time.slice(0, 5), timeZone).getTime()
-    const end = start + Number(booking.duration_hours) * 3600000
-    const entries = byCourt.get(booking.court_id) || []
-    entries.push({ booking, start, end })
-    byCourt.set(booking.court_id, entries)
-  }
-
-  for (const entries of byCourt.values()) {
-    entries.sort((a, b) => a.start - b.start)
-    let current = null
-    for (const entry of entries) {
-      if (current && entry.start <= current.end) {
-        current.end = Math.max(current.end, entry.end)
-        current.count += 1
-      } else {
-        if (current && (current.count > 1 || current.end - current.start > 3600000)) blocks.push(current)
-        current = { courtId: entry.booking.court_id, date: entry.booking.booking_date, start: entry.start, end: entry.end, count: 1 }
-      }
-    }
-    if (current && (current.count > 1 || current.end - current.start > 3600000)) blocks.push(current)
-  }
-
-  return blocks.map(({ courtId, date, start, end }) => ({ courtId, date, start, end, label: formatBookingRange(start, end, timeZone) }))
 }
 async function responseJson(response) {
   const text = await response.text()
