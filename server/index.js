@@ -5,7 +5,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto'
 import { admin, requireAdmin, requireStaff, requireUser } from './lib/supabase.js'
 import { sendConfirmedBookingEmails } from './lib/booking-email.js'
 import { summarizeCustomerBookings } from './lib/customer-metrics.js'
-import { businessDateForCalendarSlot, withBookingOwnerGroups } from '../src/lib/booking-calendar.js'
+import { businessDateForCalendarSlot, isBookableSlotStart, withBookingOwnerGroups } from '../src/lib/booking-calendar.js'
 import { isWithinOperatingHours, normalizeWeeklyOperatingHours } from '../src/lib/operating-hours.js'
 
 const app = express()
@@ -83,6 +83,16 @@ async function getOperatingHoursForDate(date) {
   const failed = [weeklyResult, exceptionResult].find(result => result.error)
   if (failed) return { hours: null, error: failed.error }
   return { hours: exceptionResult.data || normalizeWeeklyOperatingHours(weeklyResult.data), error: null }
+}
+
+async function getVenueTimezone() {
+  const { data, error } = await admin.from('venue_settings').select('timezone').eq('id', 1).maybeSingle()
+  if (error) return { timezone: null, error }
+  return { timezone: data?.timezone || 'Asia/Manila', error: null }
+}
+
+function isWithinLateBookingLimit(date, time, timezone) {
+  return isBookableSlotStart(zonedTimeToUtc(date, time, timezone).getTime())
 }
 
 app.get('/api/health', (_req, res) => res.json({ status: 'ok', configured: Boolean(admin) }))
@@ -168,6 +178,11 @@ app.post('/api/bookings/holds', async (req, res) => {
   if (parsed.data.slots.some(slot => !isWithinOperatingHours(slot.date || parsed.data.date, parsed.data.date, slot.startTime, parsed.data.durationHours, hours))) {
     return res.status(400).json({ error: 'Bookings are available from 6:00 AM through 1:00 AM only.' })
   }
+  const { timezone, error: timezoneError } = await getVenueTimezone()
+  if (timezoneError) return fail(res, timezoneError, 503)
+  if (parsed.data.slots.some(slot => !isWithinLateBookingLimit(slot.date || parsed.data.date, slot.startTime, timezone))) {
+    return res.status(400).json({ error: 'Court slots can only be booked for up to one hour after they start.' })
+  }
   const { data: profile, error: profileError } = await admin.from('profiles').select('phone_verified_at').eq('id', req.user.id).single()
   if (profileError) return fail(res, profileError)
   if (!req.user.email_confirmed_at && !profile.phone_verified_at) return res.status(403).json({ error: 'Verify your email or phone number before booking.' })
@@ -183,6 +198,11 @@ app.post('/api/bookings/hold', async (req, res) => {
   if (hoursError) return fail(res, hoursError, 503)
   if (!isWithinOperatingHours(parsed.data.date, businessDate, parsed.data.startTime, parsed.data.durationHours, hours)) {
     return res.status(400).json({ error: 'Bookings are available from 6:00 AM through 1:00 AM only.' })
+  }
+  const { timezone, error: timezoneError } = await getVenueTimezone()
+  if (timezoneError) return fail(res, timezoneError, 503)
+  if (!isWithinLateBookingLimit(parsed.data.date, parsed.data.startTime, timezone)) {
+    return res.status(400).json({ error: 'Court slots can only be booked for up to one hour after they start.' })
   }
   const { data: profile, error: profileError } = await admin.from('profiles').select('phone_verified_at').eq('id', req.user.id).single()
   if (profileError) return fail(res, profileError)
@@ -478,6 +498,9 @@ app.post('/api/admin/bookings', requireUser, requireAdmin, asyncRoute(async (req
     const {hours,error:hoursError}=await getOperatingHoursForDate(businessDate)
     if(hoursError)return fail(res,hoursError,503)
     if(!isWithinOperatingHours(value.date,businessDate,value.startTime,value.durationHours,hours))return res.status(400).json({error:'Bookings are available from 6:00 AM through 1:00 AM only.'})
+    const {timezone,error:timezoneError}=await getVenueTimezone()
+    if(timezoneError)return fail(res,timezoneError,503)
+    if(!isWithinLateBookingLimit(value.date,value.startTime,timezone))return res.status(400).json({error:'Court slots can only be booked for up to one hour after they start.'})
   }
   const createWalkIn=value.action==='CREATE'&&!value.playerId
   let result
@@ -561,13 +584,30 @@ app.delete('/api/admin/price-overrides/:id', requireUser, requireAdmin, async (r
   res.json({ok:true})
 })
 app.get('/api/admin/transactions', requireUser, requireAdmin, async (req,res) => {
+  const {timezone,error:timezoneError}=await getVenueTimezone()
+  if(timezoneError)return fail(res,timezoneError,503)
+  const today=dateKeyInTimeZone(new Date(),timezone)
+  const dateKeySchema=z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(value=>{
+    const parsed=new Date(`${value}T00:00:00Z`)
+    return Number.isFinite(parsed.getTime())&&parsed.toISOString().slice(0,10)===value
+  })
+  const from=dateKeySchema.safeParse(req.query.from||today)
+  const to=dateKeySchema.safeParse(req.query.to||today)
+  if(!from.success||!to.success||from.data>to.data)return res.status(400).json({error:'Choose a valid transaction date range.'})
   const {error:expiryError}=await admin.rpc('expire_booking_holds')
   if(expiryError) return fail(res,expiryError,503)
-  let query=admin.from('payments').select('*,bookings(id,player_id,guest_name,booking_date,start_time,total_price,status,payment_status,profiles!bookings_player_id_fkey(full_name),courts(name))').order('created_at',{ascending:false}).limit(1000)
+  const paymentFrom=zonedTimeToUtc(from.data,'00:00:00',timezone).toISOString()
+  const paymentUntil=zonedTimeToUtc(shiftDateKey(to.data,1),'00:00:00',timezone).toISOString()
+  let query=admin.from('payments').select('*,bookings(id,player_id,guest_name,booking_date,start_time,total_price,status,payment_status,profiles!bookings_player_id_fkey(full_name),courts(name))').gte('created_at',paymentFrom).lt('created_at',paymentUntil).order('created_at',{ascending:false}).order('id',{ascending:false})
   if(req.query.status&&req.query.status!=='ALL') query=query.eq('status',req.query.status)
-  const {data,error}=await query
-  if(error) return fail(res,error)
-  res.json(data||[])
+  const payments=[]
+  for(let offset=0;;offset+=1000){
+    const {data,error}=await query.range(offset,offset+999)
+    if(error)return fail(res,error)
+    payments.push(...(data||[]))
+    if((data||[]).length<1000)break
+  }
+  res.json(payments)
 })
 app.get('/api/admin/adjustments', requireUser, requireAdmin, async (_req,res) => {
   const {data,error}=await admin.from('payment_adjustments').select('*,profiles:staff_id(full_name),payments(provider,receipt_reference),bookings(booking_date,start_time,courts(name))').order('created_at',{ascending:false}).limit(500)

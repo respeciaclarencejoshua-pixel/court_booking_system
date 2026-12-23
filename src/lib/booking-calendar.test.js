@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { businessDateForCalendarSlot, groupConfirmedTransactions, withBookingOwnerGroups } from './booking-calendar.js'
+import { businessDateForCalendarSlot, groupConfirmedTransactions, isBookableSlotStart, LATE_BOOKING_GRACE_MS, localSlotStart, withBookingOwnerGroups } from './booking-calendar.js'
 
 const booking = (id, start_time, duration_hours, player_id) => ({
   id,
@@ -15,6 +15,20 @@ const booking = (id, start_time, duration_hours, player_id) => ({
 test('maps the final midnight calendar row to the following booking date', () => {
   assert.equal(businessDateForCalendarSlot('2026-12-23', 23), '2026-12-23')
   assert.equal(businessDateForCalendarSlot('2026-12-23', 0), '2026-12-24')
+})
+
+test('allows a 4 PM slot at 4:03 PM venue time', () => {
+  const now = localSlotStart('2026-12-23', '16:03', 'Asia/Manila').getTime()
+  const slotStart = localSlotStart('2026-12-23', '16:00', 'Asia/Manila').getTime()
+  assert.equal(isBookableSlotStart(slotStart, now), true)
+  assert.equal(isBookableSlotStart(now, now), true)
+  assert.equal(isBookableSlotStart(now - LATE_BOOKING_GRACE_MS + 1, now), true)
+})
+
+test('closes late booking at the one-hour boundary', () => {
+  const now = Date.parse('2026-12-23T08:03:00Z')
+  assert.equal(isBookableSlotStart(now - LATE_BOOKING_GRACE_MS, now), false)
+  assert.equal(isBookableSlotStart(now - LATE_BOOKING_GRACE_MS - 1, now), false)
 })
 
 test('merges consecutive bookings by the same player without merging another player', () => {

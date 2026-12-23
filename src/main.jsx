@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import App from './App.jsx'
 import './styles.css'
 import './booking.css'
+import './landing.css'
 
 class AppErrorBoundary extends React.Component {
   state = { error: null }

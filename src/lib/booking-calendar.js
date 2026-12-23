@@ -6,6 +6,12 @@ export const localSlotStart = (date, time, timeZone) => {
   return new Date(target - (Date.UTC(local.year, local.month - 1, local.day, local.hour, local.minute, local.second) - target))
 }
 
+export const LATE_BOOKING_GRACE_MS = 60 * 60 * 1000
+
+export function isBookableSlotStart(start, now = Date.now()) {
+  return Number.isFinite(start) && start > now - LATE_BOOKING_GRACE_MS
+}
+
 export const formatBookingRange = (start, end, timeZone) => {
   const label = value => new Intl.DateTimeFormat('en-US', { timeZone, hour: 'numeric' }).format(new Date(value)).replace(/\s/g, '')
   return `BOOKED ${label(start)}-${label(end)}`

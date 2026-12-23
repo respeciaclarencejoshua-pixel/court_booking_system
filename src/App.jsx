@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState  } from 'react'
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clock3, CreditCard, Heart, HelpCircle, LogIn, LogOut, Menu, Minus, Plus, Search, Settings2, ShieldCheck, Sparkles, User, Users, X  } from 'lucide-react'
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clock3, CreditCard, Heart, HelpCircle, Home, LogIn, LogOut, Menu, Minus, Plus, Search, Settings2, ShieldCheck, Sparkles, User, Users, X  } from 'lucide-react'
 import { supabase  } from './lib/supabase.js'
-import { businessDateForCalendarSlot, calendarOwnerKey, formatBookingRange, groupConfirmedTransactions, localSlotStart } from './lib/booking-calendar.js'
+import LandingPage, { LandingBrand, PublicSiteHeader } from './LandingPage.jsx'
+import { businessDateForCalendarSlot, calendarOwnerKey, formatBookingRange, groupConfirmedTransactions, isBookableSlotStart, localSlotStart } from './lib/booking-calendar.js'
 import { buildOperatingHourSlots, isWithinOperatingHours } from './lib/operating-hours.js'
+import { getReportDateRange } from './lib/report-period.js'
+import { getPaymentMode, paymentModeLabels, summarizeConfirmedPayments } from './lib/transactions.js'
 
 const dayOptions = Array.from({ length: 7  }, (_, offset) => {
   const day = new Date()
@@ -160,9 +163,11 @@ function AdminTransactionCard({ transaction, post, viewReceipt }) {
   const bookingSummary = transaction.bookings.length > 1
     ? `${transaction.bookings.length} bookings · ${courtNames.join(', ') || 'Multiple courts'} · ${bookingDates.join(', ')}${timeSummary ? ` · ${timeSummary}` : ''}`
     : [courtNames[0] || 'Court', bookingDates[0], timeSummary].filter(Boolean).join(' · ')
+  const paymentMode = getPaymentMode(transaction.provider)
   const source = transaction.provider.startsWith('STAFF_RECORDED:')
-    ? `Staff recorded · ${transaction.provider.slice(14).replaceAll('_', ' ')}`
-    : transaction.provider.replaceAll('_', ' ') || 'Gateway / provider'
+    ? `Staff recorded · ${paymentModeLabels[paymentMode]}`
+    : `${transaction.provider.toUpperCase().includes('PAYMONGO') ? 'PayMongo' : transaction.provider.replaceAll('_', ' ') || 'Online'} gateway`
+  const paymentDateLabel = value => new Date(value).toLocaleString('en-PH', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Manila' })
   const expiredHold = transaction.status === 'PENDING' && transaction.bookings.some(booking => booking.status === 'CANCELLED' && booking.payment_status !== 'CONFIRMED')
   const displayStatus = expiredHold ? 'CANCELLED' : transaction.status
   const statusTone = expiredHold || ['FAILED', 'REVIEW_REQUIRED'].includes(transaction.status)
@@ -186,10 +191,14 @@ function AdminTransactionCard({ transaction, post, viewReceipt }) {
 
   return <article className={`operation-card transaction-group-card ${expiredHold ? 'is-expired' : transaction.status === 'PENDING' ? 'is-pending' : ''}`}>
     <div className="transaction-group-content">
-      <strong>{playerName} · {currency(transaction.amount)}</strong>
+      <strong className="transaction-group-player">{playerName}</strong>
       <span>{bookingSummary || 'Booking details unavailable'}</span>
-      <small className="transaction-group-status"><span className={`transaction-status-badge ${statusTone}`}>{displayStatus}</span>{expiredHold ? 'Hold expired · ' : ''}{source} · {transaction.receiptReference || 'No reference'}</small>
-      <small>{new Date(transaction.createdAt).toLocaleString()}</small>
+      <div className="transaction-highlights">
+        <div className="transaction-highlight transaction-amount-highlight"><span>Amount</span><strong>{currency(transaction.amount)}</strong></div>
+        <div className="transaction-highlight"><span>Reference number</span><strong>{transaction.receiptReference || 'No reference'}</strong></div>
+      </div>
+      <small className="transaction-group-status"><span className={`transaction-status-badge ${statusTone}`}>{displayStatus}</span>{expiredHold ? 'Hold expired · ' : ''}<span className="transaction-source-badge">{source}</span></small>
+      <small className="transaction-created-date"><time dateTime={transaction.createdAt}>{paymentDateLabel(transaction.createdAt)}</time></small>
       {transaction.payments.length > 1
         ? <details className="transaction-group-details">
           <summary>View {transaction.payments.length} payment items</summary>
@@ -197,8 +206,10 @@ function AdminTransactionCard({ transaction, post, viewReceipt }) {
             const booking=payment.bookings
             const itemTime=booking?.start_time?formatTime(booking.start_time.slice(0,5)):''
             return <div className="transaction-payment-item" key={payment.id}>
-              <span>{[booking?.courts?.name||'Court',booking?.booking_date,itemTime].filter(Boolean).join(' · ')}</span>
-              <strong>{currency(payment.amount)}</strong>
+              <span className="transaction-payment-booking">{[booking?.courts?.name||'Court',booking?.booking_date,itemTime].filter(Boolean).join(' · ')}</span>
+              <small className="transaction-payment-date"><time dateTime={payment.created_at}>{paymentDateLabel(payment.created_at)}</time></small>
+              <small className="transaction-payment-reference">Reference: <strong>{payment.receipt_reference||payment.id}</strong></small>
+              <strong className="transaction-payment-amount">{currency(payment.amount)}</strong>
               <div className="transaction-payment-actions">{paymentActions(payment)}</div>
             </div>
           })}</div>
@@ -288,7 +299,7 @@ export default function App() {
   const [selectedCourt, setSelectedCourt] = useState('')
   const [selectedSlots, setSelectedSlots] = useState([])
   const [reservations, setReservations] = useState([])
-  const [panel, setPanel] = useState('booking')
+  const [panel, setPanel] = useState('home')
   const [toast, setToast] = useState('')
   const [showMobileMenu, setShowMobileMenu] = useState(false)
   const [processing, setProcessing] = useState(false)
@@ -389,7 +400,7 @@ export default function App() {
     if (!availability) return true
     const start = localSlotStart(slotDate, time, availability.timezone || 'Asia/Manila').getTime()
     const end = start + hours * 3600000
-    if (start < Date.now()) return true
+    if (!isBookableSlotStart(start)) return true
     const bookingBlocked = (availability.bookings || []).some(item => {
       if (item.court_id !== courtId) return false
       if (item.status === 'HOLD' && (!item.hold_expires_at || new Date(item.hold_expires_at).getTime() <= Date.now())) return false
@@ -430,6 +441,7 @@ export default function App() {
     const exists = selectedSlots.some(slot => slot.courtId === courtId && slot.time === time && (slot.date || dateKey(date)) === slotDate)
     if (exists) { setSelectedSlots(current => current.filter(slot => slot.courtId !== courtId || slot.time !== time || (slot.date || dateKey(date)) !== slotDate)); return  }
     const start = localSlotStart(slotDate, time, availability?.timezone || 'Asia/Manila').getTime()
+    if (!isBookableSlotStart(start)) { setToast('Court slots can only be booked for up to one hour after they start.'); return }
     const collision = selectedSlots.some(slot => {
       if (slot.courtId !== courtId) return false
       const otherStart = localSlotStart(slot.date || dateKey(date), slot.time, availability?.timezone || 'Asia/Manila').getTime()
@@ -470,6 +482,10 @@ export default function App() {
     if (!user) { setAuthMode('signin'); setAuthMessage('Sign in before you start your reservation.'); setAuthModal(true); return  }
     if (user.email && !user.email_confirmed_at) { setToast('Verify your email before making your first booking.'); return  }
     if (!profile?.phone_verified_at && !user.email_confirmed_at) { setToast('Verify at least one contact method before booking.'); return  }
+    if (selectedSlots.some(slot => !isBookableSlotStart(localSlotStart(slot.date || dateKey(date), slot.time, availability?.timezone || 'Asia/Manila').getTime()))) {
+      setToast('A selected slot has passed the one-hour late-booking limit. Remove it and choose another slot.')
+      return
+    }
     setProcessing(true)
     try {
       const slots = selectedSlots.map(slot => {
@@ -487,7 +503,7 @@ export default function App() {
      } finally { setProcessing(false)  }
    }
 
-  async function signOut() { if (supabase) await supabase.auth.signOut(); setPanel('booking'); setToast('You have signed out.')  }
+  async function signOut() { if (supabase) await supabase.auth.signOut(); setPanel('home'); setToast('You have signed out.')  }
 
   async function startPayment(bookings) {
     if (!user) return
@@ -547,7 +563,74 @@ export default function App() {
   const upcoming = reservations.filter(item => ['HOLD', 'CONFIRMED'].includes(item.status))
   const cancelled = reservations.filter(item => item.status === 'CANCELLED')
   const adminMode = ['ADMIN', 'STAFF'].includes(profile?.role)
-  const navItems = [{ key: 'booking', label: 'Book a court', icon: CalendarDays  }, { key: 'my-bookings', label: 'My bookings', icon: Clock3  }, { key: 'requests', label: 'Support', icon: HelpCircle  }]
+  async function requestCancellation(booking) {
+    try {
+      const headers = await apiHeaders(true)
+      const response = await fetch('/api/booking-requests', { method: 'POST', headers, body: JSON.stringify({ bookingId: booking.id, type: 'CANCELLATION', message: 'Cancellation requested by player' }) })
+      const body = await responseJson(response)
+      setToast(response.ok ? 'Cancellation request sent to our team.' : body.error || 'Request could not be submitted.')
+    } catch {
+      setToast('Could not send the cancellation request. Check your connection and try again.')
+    }
+  }
+  const navItems = [{ key: 'home', label: 'Home', icon: Home }, { key: 'booking', label: 'Book a court', icon: CalendarDays }, { key: 'my-bookings', label: 'My bookings', icon: Clock3 }, { key: 'requests', label: 'Support', icon: HelpCircle }]
+  const bookingGrid = <BookingGrid date={date} dateIndex={dateIndex} setDateIndex={setDateIndex} courts={courts} venueName={venueName} hours={availability?.hours} timezone={availability?.timezone} availabilityBookings={availability?.bookings || []} availabilityMaintenance={availability?.maintenance || []} availabilityError={availabilityError} updatedAt={availability?.updatedAt} selectedCourt={selectedCourt} setSelectedCourt={setSelectedCourt} selectedSlots={selectedSlots} setSelectedSlots={setSelectedSlots} toggleSlot={toggleSlot} isReserved={isReserved} duration={duration} setDuration={changeDuration} selectedTotal={selectedTotal} processing={processing} onReserve={createSelectedBookings} setToast={setToast} setPanel={setPanel} onCourtOperation={(operation, courtId) => { setAvailabilityAction(operation); setAvailabilityCourt(courtId); setPanel('booking') }} favorite={favorite} onFavorite={toggleFavorite} onShare={shareVenue} activeTab={panel === 'booking' ? 'book' : bookingTab} setActiveTab={setBookingTab} reservations={reservations} userId={profile?.role} availabilityAction={availabilityAction} availabilityCourt={availabilityCourt} closeAvailabilityAction={() => setAvailabilityAction('')} getHeaders={apiHeaders} refreshAvailability={refreshCurrentAvailability} rateRules={availability?.rateRules || []} priceOverrides={availability?.priceOverrides || []}/>
+  const authDialog = authModal && <AuthDialog mode={authMode} initialMessage={authMessage} apiHeaders={apiHeaders} onModeChange={mode => { setAuthMode(mode); setAuthMessage('') }} onClose={() => setAuthModal(false)} onToast={setToast}/>
+  const toastNotice = toast && <div className="toast"><CheckCircle2 size={17}/><span>{toast}</span><button aria-label="Dismiss" onClick={() => setToast('')}><X size={15}/></button></div>
+  if (panel === 'home') return <div className="public-home-shell"><LandingPage user={user} isStaff={adminMode} isAdmin={profile?.role === 'ADMIN'} courts={courts} hours={availability?.hours} onBook={() => showPage('booking')} onSignIn={() => openAuth()} onSignOut={signOut} onMyBookings={() => showPage('my-bookings')} onStaff={() => showPage('staff')} onSupport={() => showPage('requests')} onSettings={() => showPage('admin')}/>{authDialog}{toastNotice}</div>
+  if (panel === 'booking') return <div className="public-booking-shell">
+    <PublicSiteHeader page="booking" user={user} isStaff={adminMode} isAdmin={profile?.role === 'ADMIN'} showStaffWorkspace={adminMode} onBook={() => showPage('booking')} onHome={() => showPage('home')} onSignIn={() => openAuth()} onSignOut={signOut} onMyBookings={() => showPage('my-bookings')} onSupport={() => showPage('requests')} onStaff={() => showPage('staff')} onSettings={() => showPage('admin')}/>
+    <main className="public-booking-content">{bookingGrid}</main>
+    <footer className="landing-footer">
+      <LandingBrand onClick={() => showPage('home')}/>
+      <span>Good games happen here. © {new Date().getFullYear()} Pickle Me Court</span>
+      <div><button onClick={() => showPage('home')}>Home</button><button onClick={() => showPage('requests')}>Support</button>{adminMode && <button onClick={() => showPage('staff')}>Staff workspace</button>}</div>
+    </footer>
+    {authDialog}
+    {toastNotice}
+  </div>
+  if (['my-bookings', 'requests', 'cancelled'].includes(panel)) return <div className="public-booking-shell">
+    <PublicSiteHeader page={panel} user={user} isStaff={adminMode} isAdmin={profile?.role === 'ADMIN'} showStaffWorkspace={adminMode && panel === 'my-bookings'} onBook={() => showPage('booking')} onHome={() => showPage('home')} onSignIn={() => openAuth()} onSignOut={signOut} onMyBookings={() => showPage('my-bookings')} onSupport={() => showPage('requests')} onStaff={() => showPage('staff')} onSettings={() => showPage('admin')}/>
+    <main className="public-booking-content public-account-content">
+      {panel === 'my-bookings' ? <BookingsPage bookings={upcoming} setPanel={setPanel} cancelRequest={requestCancellation} startPayment={startPayment} processing={processing}/> : panel === 'cancelled' ? <CancelledPage bookings={cancelled} setPanel={setPanel}/> : <SupportPage user={user} setToast={setToast}/>}
+    </main>
+    <footer className="landing-footer">
+      <LandingBrand onClick={() => showPage('home')}/>
+      <span>Good games happen here. © {new Date().getFullYear()} Pickle Me Court</span>
+      <div><button onClick={() => showPage('home')}>Home</button><button onClick={() => showPage('booking')}>Book a court</button></div>
+    </footer>
+    {authDialog}
+    {toastNotice}
+  </div>
+  if (panel === 'staff' || panel === 'admin') {
+    const workspaceSections = [
+      ['dashboard', 'Overview', panel === 'staff' && adminPanel === 'dashboard'],
+      ['bookings', 'Bookings & calendar', panel === 'staff' && adminPanel === 'bookings'],
+      ['transactions', 'Transactions', panel === 'staff' && adminPanel === 'transactions'],
+      ['requests', 'Requests & support', panel === 'staff' && adminPanel === 'requests'],
+      ...(profile?.role === 'ADMIN' ? [
+        ['reports', 'Money reports', panel === 'staff' && adminPanel === 'reports'],
+        ['customers', 'Customers', panel === 'staff' && adminPanel === 'customers'],
+        ['admin', 'Venue settings', panel === 'admin']
+      ] : [])
+    ]
+    return <div className="public-booking-shell">
+      <PublicSiteHeader page="staff" user={user} isStaff={adminMode} isAdmin={profile?.role === 'ADMIN'} isSettings={panel === 'admin'} onBook={() => showPage('booking')} onHome={() => showPage('home')} onSignIn={() => openAuth()} onSignOut={signOut} onMyBookings={() => showPage('my-bookings')} onSupport={() => showPage('requests')} onStaff={() => showPage('staff')} onSettings={() => showPage('admin')}/>
+      <main className="public-booking-content public-workspace-content">
+        <nav className="workspace-subnav" aria-label="Staff workspace sections">
+          {workspaceSections.map(([key, label, active]) => <button key={key} className={active ? 'active' : ''} aria-current={active ? 'page' : undefined} onClick={() => key === 'admin' ? showPage('admin') : (setAdminPanel(key), setPanel('staff'))}>{label}</button>)}
+        </nav>
+        {panel === 'staff' ? <StaffPage section={adminPanel} getHeaders={apiHeaders} setToast={setToast} setSection={setAdminPanel}/> : <AdminPage getHeaders={apiHeaders} setToast={setToast}/>}
+      </main>
+      <footer className="landing-footer">
+        <LandingBrand onClick={() => showPage('home')}/>
+        <span>Good games happen here. © {new Date().getFullYear()} Pickle Me Court</span>
+        <div><button onClick={() => showPage('home')}>Home</button><button onClick={() => showPage('booking')}>Book a court</button></div>
+      </footer>
+      {authDialog}
+      {toastNotice}
+    </div>
+  }
   return <div className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : '' }` }>
     <aside className="sidebar">
       <div className="brand"><BrandMark /><BrandName /><button className="sidebar-toggle" aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar' } aria-expanded={!sidebarCollapsed } onClick={() => setSidebarCollapsed(value => !value) }><ArrowLeft size={15 }/></button></div>
@@ -570,12 +653,12 @@ export default function App() {
       </header>
       {showMobileMenu && <div className="mobile-nav">{navItems.map(item => <button key={item.key } onClick={() => showPage(item.key) }>{item.label }</button>) }{adminMode && <button onClick={() => showPage('staff') }>Staff workspace</button> }{profile?.role === 'ADMIN' && <button onClick={() => showPage('admin') }>Venue settings</button> }</div> }
       <section className="content-wrap">
-        {panel === 'booking' ? <BookingGrid date={date } dateIndex={dateIndex } setDateIndex={setDateIndex } courts={courts } venueName={venueName } hours={availability?.hours } timezone={availability?.timezone } availabilityBookings={availability?.bookings || [] } availabilityMaintenance={availability?.maintenance || [] } availabilityError={availabilityError } updatedAt={availability?.updatedAt } selectedCourt={selectedCourt } setSelectedCourt={setSelectedCourt } selectedSlots={selectedSlots } setSelectedSlots={setSelectedSlots } toggleSlot={toggleSlot } isReserved={isReserved } duration={duration } setDuration={changeDuration } selectedTotal={selectedTotal } processing={processing } onReserve={createSelectedBookings } setToast={setToast } setPanel={setPanel } onCourtOperation={(operation,courtId)=>{setAvailabilityAction(operation);setAvailabilityCourt(courtId);setPanel('booking') } } favorite={favorite } onFavorite={toggleFavorite } onShare={shareVenue } activeTab={bookingTab } setActiveTab={setBookingTab } reservations={reservations } userId={profile?.role } availabilityAction={availabilityAction } availabilityCourt={availabilityCourt } closeAvailabilityAction={()=>setAvailabilityAction('') } getHeaders={apiHeaders } refreshAvailability={refreshCurrentAvailability } rateRules={availability?.rateRules || []} priceOverrides={availability?.priceOverrides || []} /> : panel === 'my-bookings' ? <BookingsPage bookings={upcoming } setPanel={setPanel } signIn={() => openAuth() } cancelRequest={async booking => { try { const headers = await apiHeaders(true); const response = await fetch('/api/booking-requests', { method: 'POST', headers, body: JSON.stringify({ bookingId: booking.id, type: 'CANCELLATION', message: 'Cancellation requested by player'  })  }); const body = await responseJson(response); setToast(response.ok ? 'Cancellation request sent to our team.' : body.error || 'Request could not be submitted.');  } catch { setToast('Could not send the cancellation request. Check your connection and try again.')  }  } } startPayment={startPayment } processing={processing } toast={setToast }/> : panel === 'cancelled' ? <CancelledPage bookings={cancelled } setPanel={setPanel }/> : panel === 'staff' ? <StaffPage section={adminPanel } getHeaders={apiHeaders } setToast={setToast } setSection={setAdminPanel }/> : panel === 'admin' ? <AdminPage getHeaders={apiHeaders } setToast={setToast }/> : <SupportPage user={user } setToast={setToast } /> }
+        {panel === 'booking' ? bookingGrid : panel === 'my-bookings' ? <BookingsPage bookings={upcoming } setPanel={setPanel } signIn={() => openAuth() } cancelRequest={async booking => { try { const headers = await apiHeaders(true); const response = await fetch('/api/booking-requests', { method: 'POST', headers, body: JSON.stringify({ bookingId: booking.id, type: 'CANCELLATION', message: 'Cancellation requested by player'  })  }); const body = await responseJson(response); setToast(response.ok ? 'Cancellation request sent to our team.' : body.error || 'Request could not be submitted.');  } catch { setToast('Could not send the cancellation request. Check your connection and try again.')  }  } } startPayment={startPayment } processing={processing } toast={setToast }/> : panel === 'cancelled' ? <CancelledPage bookings={cancelled } setPanel={setPanel }/> : panel === 'staff' ? <StaffPage section={adminPanel } getHeaders={apiHeaders } setToast={setToast } setSection={setAdminPanel }/> : panel === 'admin' ? <AdminPage getHeaders={apiHeaders } setToast={setToast }/> : <SupportPage user={user } setToast={setToast } /> }
       </section>
       <footer className="main-footer"><span> {new Date().getFullYear() } Pickle Me Court. Made for the love of the game.</span><div><a href="#help" onClick={event => { event.preventDefault(); showPage('requests')  } }>Help & support</a><span className="footer-status"><i/> {availabilityError ? 'Availability connection issue' : availability ? 'Live schedule connected' : 'Connecting to schedule' }</span></div></footer>
     </main>
-    {authModal && <AuthDialog mode={authMode} initialMessage={authMessage} apiHeaders={apiHeaders} onModeChange={mode => { setAuthMode(mode); setAuthMessage('') }} onClose={() => setAuthModal(false)} onToast={setToast}/>}
-    {toast && <div className="toast"><CheckCircle2 size={17 }/><span>{toast }</span><button aria-label="Dismiss" onClick={() => setToast('') }><X size={15 }/></button></div> }
+    {authDialog}
+    {toastNotice}
   </div>
  }
 
@@ -816,7 +899,7 @@ function BookingGrid({ date, dateIndex, setDateIndex, courts, venueName, hours, 
   const freshness = updatedAt ? new Date(updatedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit'  }) : ''
   return <>
     <div className="reference-booking-heading"><div className="eyebrow muted-eyebrow">COURTS <ChevronRight size={12 }/> {venueName.toUpperCase() }</div><h1>Book your court</h1><p>Choose one or more open court slots. Your total updates as you select.</p></div>
-    <section className="reference-booking" id="booking">
+    <section className="reference-booking" id="booking" style={{ '--court-count': Math.max(courts.length, 1) }}>
       <div className="venue-profile"><div className="venue-cover"><span>{venueName.toUpperCase() }</span><strong>Play your<br/>next game.</strong></div><div className="venue-title"><div><h2>{venueName }</h2><span><span className="location-dot"/> {courts.length } active court{courts.length === 1 ? '' : 's' }</span></div><strong>{courts.length ? `${currency(150)}/${currency(225)}` : '' }<span>/hr</span></strong></div><div className="venue-actions"><button aria-pressed={favorite } onClick={onFavorite }><Heart size={13 } fill={favorite ? 'currentColor' : 'none' }/> {favorite ? 'Saved' : 'Favorite'}</button><button onClick={onShare}><ArrowUpRight size={13}/> Share</button><button onClick={() => setPanel('requests')}><HelpCircle size={13}/> Support</button></div><div className="venue-about"><h3>Operating hours</h3><p>{hours?.closed ? 'Closed today' : `${formatTime(opening)} - ${closingLabel}`}</p><hr/><h3>Amenities</h3><ul className="amenities-list"><li>Waiting area</li><li>Separate CR</li><li>Snack bar</li><li>20 x 23 meter parking space</li></ul><hr/><h3>Location</h3><p>Polomolok Sulit, South Cotabato</p><iframe className="venue-map" title="Pickle Me Court location in Polomolok Sulit" src="https://www.google.com/maps?q=6.23516,125.02147&z=17&output=embed" loading="lazy" referrerPolicy="no-referrer-when-downgrade"></iframe><a className="map-link" href="https://www.google.com/maps/search/?api=1&query=6.23516%2C125.02147" target="_blank" rel="noreferrer">Open pinned location in Google Maps</a></div></div>
       <div className="availability-panel"><div className="reference-tabs"><button className={activeTab === 'book' ? 'active' : '' } onClick={() => setActiveTab('book') }>Book</button><button className={activeTab === 'open-plays' ? 'active' : '' } onClick={() => setActiveTab('open-plays') }>Open Plays</button><button className={activeTab === 'feed' ? 'active' : '' } onClick={() => setActiveTab('feed') }>Feed</button></div>
         {activeTab !== 'book' ? <div className="feature-empty"><div><Sparkles size={20 }/></div><h3>{activeTab === 'open-plays' ? 'Open plays are not set up yet.' : 'The venue feed is not set up yet.' }</h3><p>{activeTab === 'open-plays' ? 'There are no public games to join right now. You can still reserve a court for your group.' : 'Venue announcements and updates will appear here when the venue starts posting.' }</p><button className="outline-button" onClick={() => setActiveTab('book') }>Back to court booking <ArrowRight size={14 }/></button></div> : <>
@@ -831,7 +914,7 @@ function BookingGrid({ date, dateIndex, setDateIndex, courts, venueName, hours, 
           const prev=priorSlot===null?'':priorSlot.overnight?overnightGroup:priorHour<12?'Morning':priorHour<17?'Afternoon':'Evening'
           const rowStart=localSlotStart(slotDate,time,timezone||'Asia/Manila').getTime(), startingTransactionBlocks=transactionBlocks.filter(block=>block.date===slotDate&&block.start===rowStart)
           return <React.Fragment key={`${slotDate}-${time}`}>{group!==prev&&<div className="time-period">{group }</div> }<div className={`availability-row ${startingTransactionBlocks.length?'has-transaction-booking':''}`}><div className="time-label"><span>{formatHourRange(time)}</span></div>{courts.map(item=>{
-            const start=localSlotStart(slotDate,time,timezone||'Asia/Manila').getTime(), past=start<Date.now(), blocked=isReserved(time,item.id,duration,slotDate), selected=selectedSlots.some(slot=>slot.courtId===item.id&&slot.time===time&&(slot.date||scheduleDate)===slotDate)
+            const start=localSlotStart(slotDate,time,timezone||'Asia/Manila').getTime(), now=Date.now(), past=start<now, pastBlocked=past&&!isBookableSlotStart(start,now), blocked=isReserved(time,item.id,duration,slotDate), selected=selectedSlots.some(slot=>slot.courtId===item.id&&slot.time===time&&(slot.date||scheduleDate)===slotDate)
             const held=availabilityBookings.find(booking=>booking.court_id===item.id&&booking.status==='HOLD'&&booking.hold_expires_at&&new Date(booking.hold_expires_at).getTime()>Date.now()&&start<localSlotStart(booking.booking_date,booking.start_time.slice(0,5),timezone||'Asia/Manila').getTime()+Number(booking.duration_hours)*3600000&&localSlotStart(booking.booking_date,booking.start_time.slice(0,5),timezone||'Asia/Manila').getTime()<start+duration*3600000)
             const confirmedBooking=availabilityBookings.find(booking=>booking.court_id===item.id&&booking.status==='CONFIRMED'&&start>=localSlotStart(booking.booking_date,booking.start_time.slice(0,5),timezone||'Asia/Manila').getTime()&&start<localSlotStart(booking.booking_date,booking.start_time.slice(0,5),timezone||'Asia/Manila').getTime()+Number(booking.duration_hours)*3600000)
             const confirmedStart=confirmedBooking?localSlotStart(confirmedBooking.booking_date,confirmedBooking.start_time.slice(0,5),timezone||'Asia/Manila').getTime():start
@@ -841,7 +924,7 @@ function BookingGrid({ date, dateIndex, setDateIndex, courts, venueName, hours, 
             const confirmedGroupClass=confirmedBooking&&confirmedHours>1?confirmedOffset===0?'confirmed-start':confirmedOffset===confirmedHours-1?'confirmed-end':'confirmed-middle':''
             const transactionBlock=transactionBlocks.find(block=>block.courtId===item.id&&start>=block.start&&start<block.end)
             const selectedMoveIndex=selectedMoveSlots.findIndex(slot=>slot.courtId===item.id&&slot.time===time&&slot.date===slotDate)
-            return <button key={item.id } disabled={(!adminMode&&blocked)||(adminMode&&past&&!activeBooking&&!activeBlock) } aria-label={`${item.name } ${formatTime(time) } ${activeBooking?(activeBooking.status==='CONFIRMED'?'booked':activeBooking.status.toLowerCase()):activeBlock?'unavailable':past?'past':held?ownHold?'your hold':'held':blocked?'booked':'available' }` } className={`availability-cell ${blocked?'booked':'' } ${confirmedBooking?`confirmed-booking ${confirmedGroupClass}`:''} ${transactionBlock?'transaction-booking':''} ${past?'past-slot':'' } ${held?'held':'' } ${ownHold?'own-hold':'' } ${selected?'selected':'' } ${selectedForMove?'selected-for-move':'' } ${selectedMove?'selected-move-destination':''}` } onClick={()=>{if(adminMode&&selectingBookings){handleMoveSelection(activeBooking,activeBlock,{courtId:item.id,time,date:slotDate});return }if(adminMode&&activeBooking){setAdminDialog({type:'booking',booking:activeBooking,action:'CANCEL',selectedSlots,destinationDate:slotDate });return }if(adminMode&&activeBlock){setAdminDialog({type:'maintenance',block:activeBlock });return }toggleSlot(item.id,time,slotDate) } }>{transactionBlock?null:confirmedBooking?(confirmedOffset===0?formatBookingRange(confirmedStart,confirmedStart+confirmedHours*3600000,timezone||'Asia/Manila'):null):selectingBookings?(moveStep==='bookings'?(activeBooking?(selectedForMove?'Booking selected':activeBooking.status):'Select a booking'):selectedMove?`Destination ${selectedMoveIndex+1}`:activeBooking?activeBooking.status:activeBlock?'Unavailable':past?'Past':blocked?'Booked':'Choose destination'):adminMode&&activeBooking?(activeBooking.status):adminMode&&activeBlock?'Unavailable':past?'Past':held?ownHold?'your hold':'held':blocked?'Booked':selected?'Selected':'' }{!transactionBlock&&!confirmedBooking&&held&&<small className="hold-cell-countdown">{Math.floor(remaining/60) }:{String(remaining%60).padStart(2,'0') } left</small> }{!transactionBlock&&!confirmedBooking&&!held&&<small>{currency(Array.from({length:duration},(_,offset)=>selectedPrice({courtId:item.id,time:`${String((hour+offset)%24).padStart(2,'0')}:00` },shiftDateKey(slotDate,Math.floor((hour+offset)/24)))).reduce((total,price)=>total+price,0)) }</small> }</button>
+            return <button key={item.id } disabled={(!adminMode&&blocked)||(adminMode&&pastBlocked&&!activeBooking&&!activeBlock) } aria-label={`${item.name } ${formatTime(time) } ${activeBooking?(activeBooking.status==='CONFIRMED'?'booked':activeBooking.status.toLowerCase()):activeBlock?'unavailable':pastBlocked?'past':held?ownHold?'your hold':'held':blocked?'booked':'available' }` } className={`availability-cell ${blocked?'booked':'' } ${confirmedBooking?`confirmed-booking ${confirmedGroupClass}`:''} ${transactionBlock?'transaction-booking':''} ${pastBlocked?'past-slot':'' } ${held?'held':'' } ${ownHold?'own-hold':'' } ${selected?'selected':'' } ${selectedForMove?'selected-for-move':'' } ${selectedMove?'selected-move-destination':''}` } onClick={()=>{if(adminMode&&selectingBookings){handleMoveSelection(activeBooking,activeBlock,{courtId:item.id,time,date:slotDate});return }if(adminMode&&activeBooking){setAdminDialog({type:'booking',booking:activeBooking,action:'CANCEL',selectedSlots,destinationDate:slotDate });return }if(adminMode&&activeBlock){setAdminDialog({type:'maintenance',block:activeBlock });return }toggleSlot(item.id,time,slotDate) } }>{transactionBlock?null:confirmedBooking?(confirmedOffset===0?formatBookingRange(confirmedStart,confirmedStart+confirmedHours*3600000,timezone||'Asia/Manila'):null):selectingBookings?(moveStep==='bookings'?(activeBooking?(selectedForMove?'Booking selected':activeBooking.status):'Select a booking'):selectedMove?`Destination ${selectedMoveIndex+1}`:activeBooking?activeBooking.status:activeBlock?'Unavailable':pastBlocked?'Past':blocked?'Booked':'Choose destination'):adminMode&&activeBooking?(activeBooking.status):adminMode&&activeBlock?'Unavailable':pastBlocked?'Past':held?ownHold?'your hold':'held':blocked?'Booked':selected?'Selected':'' }{!transactionBlock&&!confirmedBooking&&held&&<small className="hold-cell-countdown">{Math.floor(remaining/60) }:{String(remaining%60).padStart(2,'0') } left</small> }{!transactionBlock&&!confirmedBooking&&!held&&<small>{currency(Array.from({length:duration},(_,offset)=>selectedPrice({courtId:item.id,time:`${String((hour+offset)%24).padStart(2,'0')}:00` },shiftDateKey(slotDate,Math.floor((hour+offset)/24)))).reduce((total,price)=>total+price,0)) }</small> }</button>
           }) }{startingTransactionBlocks.map(block=>{
             const courtIndex=courts.findIndex(court=>court.id===block.courtId)
             if(courtIndex<0)return null
@@ -943,13 +1026,19 @@ function BookingCard({ booking, onPay, onCancel, processing  }) {
   return <article className="booking-card"><div className="booking-card-icon"><CalendarDays size={17 }/></div><div className="booking-card-details"><div className="booking-card-title"><strong>{courtName }</strong><span className={`status-chip ${booking.status.toLowerCase() }` }>{booking.status === 'HOLD' ? 'PAYMENT HOLD' : booking.status }</span></div><span>{booking.date }  {formatTime(booking.time) }  {booking.duration || 1 } hr</span><span>{booking.amount ? currency(booking.amount) : '' }{booking.receipt ? `  Receipt ${booking.receipt }` : '' }</span>{booking.status === 'HOLD' && <div className="hold-countdown"><Clock3 size={13 }/><span>Time remaining</span><strong>{mins }:{secs }</strong></div> }{booking.paymentStatus === 'REVIEW_REQUIRED' && <div className="late-payment-notice">The hold ended and your booking was cancelled. Save your receipt and contact support to request a review.</div> }</div>{booking.status === 'HOLD' ? <button className="small-action" disabled={remaining <= 0 || processing } onClick={() => onPay(booking) }><CreditCard size={14 }/> Pay now</button> : booking.status === 'CONFIRMED' && <button className="small-action secondary-action" onClick={() => onCancel(booking) }>Request cancellation</button> }</article>
  }
 
-function BookingsPage({ bookings, setPanel, cancelRequest, startPayment, processing, toast  }) {
-  const [activeTab, setActiveTab] = useState('upcoming')
-  const [requests, setRequests] = useState([])
+ function BookingsPage({ bookings, setPanel, cancelRequest, startPayment, processing  }) {
   const holds = bookings.filter(booking => booking.status === 'HOLD')
   const confirmed = bookings.filter(booking => booking.status === 'CONFIRMED')
-  useEffect(() => { (async () => { const session = (await supabase?.auth.getSession())?.data?.session; if (!session) return; const response = await fetch('/api/booking-requests/mine', { headers: { Authorization: `Bearer ${session.access_token }`  }  }); if (response.ok) setRequests(await responseJson(response))  })()  }, [])
-  return <><PageHeading eyebrow="YOUR TIME ON COURT" title="My bookings." description="Everything you need for game day, all in one place." action={<button className="outline-button" onClick={() => setPanel('booking') }><Plus size={15 }/> Book a court</button> }/><div className="page-tabs"><button className={activeTab === 'upcoming' ? 'active' : '' } onClick={() => setActiveTab('upcoming') }>Upcoming <span>{bookings.length }</span></button><button className={activeTab === 'requests' ? 'active' : '' } onClick={() => setActiveTab('requests') }>Support requests <span>{requests.length }</span></button></div>{activeTab === 'upcoming' ? bookings.length ? <div className="booking-card-list">{holds.length > 0 && <HoldPaymentGroup bookings={holds } onPay={startPayment } processing={processing }/> }{confirmed.map(booking => <BookingCard key={booking.id } booking={booking } processing={processing } onPay={startPayment } onCancel={cancelRequest }/>) }</div> : <EmptyState icon={<CalendarDays size={22 }/> } title="No upcoming bookings." copy="Your next great game is just a few clicks away." action={<button className="checkout-button empty-cta" onClick={() => setPanel('booking') }>Find a court <ArrowRight size={15 }/></button> }/> : requests.length ? <div className="booking-card-list">{requests.map(request => <article className="booking-card" key={request.id }><div className="booking-card-icon"><HelpCircle size={17 }/></div><div className="booking-card-details"><div className="booking-card-title"><strong>{request.type === 'CANCELLATION' ? 'Cancellation request' : 'Rescheduling request' }</strong><span className={`status-chip ${request.status.toLowerCase() }` }>{request.status.replace('_', ' ') }</span></div><span>{request.message || 'Awaiting staff review.' }</span>{request.staff_note && <div className="staff-note">Staff note: {request.staff_note }</div> }</div></article>) }</div> : <EmptyState icon={<HelpCircle size={22 }/> } title="No support requests." copy="Cancellation and rescheduling requests will appear here." action={null }/> }</>
+   const upcomingContent = bookings.length ? (
+     <div className="booking-card-list">
+       {holds.length > 0 && <HoldPaymentGroup bookings={holds} onPay={startPayment} processing={processing}/>}
+       {confirmed.map(booking => <BookingCard key={booking.id} booking={booking} processing={processing} onPay={startPayment} onCancel={cancelRequest}/>)}
+     </div>
+   ) : <EmptyState icon={<CalendarDays size={22}/>} title="No upcoming bookings." copy="Your next great game is just a few clicks away." action={<button className="checkout-button empty-cta" onClick={() => setPanel('booking')}>Find a court <ArrowRight size={15}/></button>}/>
+   return <>
+     <PageHeading eyebrow="YOUR TIME ON COURT" title="My bookings." description="Everything you need for game day, all in one place." action={<button className="outline-button" onClick={() => setPanel('booking')}><Plus size={15}/> Book a court</button>}/>
+     {upcomingContent}
+   </>
  }
 
 function HoldPaymentGroup({ bookings, onPay, processing  }) {
@@ -976,37 +1065,22 @@ function SupportPage({ user, setToast  }) { const [message, setMessage] = useSta
 
 export function StaffPage({ section = 'dashboard', setSection = () => { }, getHeaders, setToast  }) {
   const [tab, setTab] = useState('requests'); const [rows, setRows] = useState({ bookings: [], requests: [], payments: [], support: []  }); const [loading, setLoading] = useState(true); const [busy, setBusy] = useState(''); const [dashboard,setDashboard]=useState(null); const [adminData,setAdminData]=useState({bookings:[],courts:[],players:[],payments:[],adjustments:[],audit:[] }); const [date,setDate]=useState(new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Manila' })); const [filter,setFilter]=useState('ALL'); const [courtFilter,setCourtFilter]=useState('ALL'); const [range,setRange]=useState('month'); const [bookingEdit,setBookingEdit]=useState(null); const [bookingForm,setBookingForm]=useState({ }); const [playerSearch,setPlayerSearch]=useState(''); const [players,setPlayers]=useState([]); const [messageFilter,setMessageFilter]=useState('ALL')
+  const previousSectionRef=useRef(section)
+  const [reportRefreshVersion,setReportRefreshVersion]=useState(0)
   async function load() { setLoading(true); try { const headers = await getHeaders(); const paths = ['bookings', 'requests', 'payments', 'support-messages']; const responses = await Promise.all(paths.map(path => fetch(`/api/staff/${path }`, { headers  }))); const bodies = await Promise.all(responses.map(response => responseJson(response))); const failed = responses.findIndex(response => !response.ok); if (failed >= 0) throw new Error(bodies[failed]?.error || 'Staff data could not be loaded.'); setRows({ bookings: bodies[0], requests: bodies[1], payments: bodies[2], support: bodies[3]  })  } catch (error) { setToast(error.message || 'Staff data could not be loaded.')  } finally { setLoading(false)  }  }
   useEffect(() => { load()  }, [])
   useEffect(()=>{setTab('requests') },[section])
   async function adminFetch(path,options={ }) { const response=await fetch(path,{...options,headers:await getHeaders(!!options.body) });const body=await responseJson(response);if(!response.ok)throw new Error(body.error||'Request failed.');return body  }
   async function loadAdmin() { setLoading(true);try {const today=date;let from=today,to=today;if(section==='bookings'&&range!=='day'){const selected=new Date(`${today}T12:00:00`);if(range==='month'){const first=new Date(selected.getFullYear(),selected.getMonth(),1,12);const gridStart=new Date(first);gridStart.setDate(first.getDate()-first.getDay());const gridEnd=new Date(gridStart);gridEnd.setDate(gridStart.getDate()+41);from=gridStart.toLocaleDateString('en-CA');to=gridEnd.toLocaleDateString('en-CA')}else{const start=new Date(selected);start.setDate(start.getDate()-(range==='week'?start.getDay():0));const end=new Date(start);end.setDate(start.getDate()+(range==='week'?6:0));from=start.toLocaleDateString('en-CA');to=end.toLocaleDateString('en-CA')}}const params=new URLSearchParams({from,to});if(filter!=='ALL')params.set('status',filter);if(courtFilter!=='ALL')params.set('courtId',courtFilter);const tasks=[adminFetch(`/api/admin/bookings?${params}`),adminFetch('/api/admin/courts'),adminFetch('/api/admin/players?search=ab'),adminFetch('/api/admin/transactions'),adminFetch('/api/admin/adjustments'),adminFetch('/api/admin/audit')];if(section==='dashboard')tasks.push(adminFetch(`/api/admin/dashboard?date=${today}`));const all=await Promise.all(tasks);setAdminData({bookings:all[0],courts:all[1],players:all[2],payments:all[3],adjustments:all[4],audit:all[5]});if(section==='dashboard')setDashboard(all[6])}catch(error){setToast(error.message)}finally{setLoading(false)}}
-  useEffect(()=>{loadAdmin() },[section,date,filter,courtFilter,range])
-  useEffect(() => {
-    if (section !== 'transactions') return
-    let active = true
-    let refreshing = false
-    const refreshTransactions = async () => {
-      if (refreshing) return
-      refreshing = true
-      try {
-        const payments = await adminFetch('/api/admin/transactions')
-        if (active) setAdminData(current => ({ ...current, payments }))
-      } catch (error) {
-        if (active) setToast(error.message || 'Transactions could not be refreshed.')
-      } finally {
-        refreshing = false
-      }
-    }
-    const timer = window.setInterval(refreshTransactions, 30_000)
-    return () => {
-      active = false
-      window.clearInterval(timer)
-    }
-  }, [section])
+  useEffect(()=>{
+    const enteringBookings=section==='bookings'&&previousSectionRef.current!=='bookings'
+    previousSectionRef.current=section
+    if(enteringBookings&&range!=='month'){setRange('month');return}
+    loadAdmin()
+  },[section,date,filter,courtFilter,range])
   async function review(request, decision) { const note = window.prompt(`Add a note for the player (${decision.toLowerCase() }):`); if (!note || note.trim().length < 2) return; setBusy(request.id); try { const response = await fetch(`/api/staff/requests/${request.id }`, { method: 'PATCH', headers: await getHeaders(true), body: JSON.stringify({ decision, staffNote: note.trim()  })  }); const body = await responseJson(response); if (!response.ok) throw new Error(body.error || 'Request could not be updated.'); setToast(`Request ${decision.toLowerCase() }.`); await load()  } catch (error) { setToast(error.message)  } finally { setBusy('')  }  }
-  const dashboardView=section==='dashboard'; const sectionTitles={dashboard:'Today at a glance.',bookings:'Bookings & calendar.',transactions:'Transactions & payment review.',reports:'Money summary.',customers:'Customer management.',requests:'Requests & support.' }; const sectionDescriptions={dashboard:'Live court operations, payments, and items that need attention.',bookings:'Search and manage reservations across the schedule.',transactions:'Review gateway payments and record staff payments or refunds.',requests:'Respond to player requests and support messages.' };
-  return <>{section!=='customers'&&<PageHeading eyebrow="OPERATIONS" title={sectionTitles[section]||sectionTitles.requests } description={sectionDescriptions[section]||sectionDescriptions.requests } action={<button className="outline-button" disabled={loading } onClick={dashboardView?load:()=>loadAdmin() }>Refresh <ArrowDown size={14 }/></button> } /> }{loading?<div className="feature-empty">Loading operations</div>:dashboardView?<DashboardView data={dashboard } navigate={setSection }/>:section==='bookings'?<BookingsAdmin data={adminData } date={date } setDate={setDate } filter={filter } setFilter={setFilter } courtFilter={courtFilter } setCourtFilter={setCourtFilter } range={range } setRange={setRange } setToast={setToast } adminFetch={adminFetch } editing={bookingEdit } setEditing={setBookingEdit } form={bookingForm } setForm={setBookingForm } query={playerSearch } setQuery={setPlayerSearch } players={players } setPlayers={setPlayers }/>:section==='transactions'?<TransactionsAdmin data={adminData } adminFetch={adminFetch } setToast={setToast }/>:section==='reports'?<ReportsPage getHeaders={getHeaders } setToast={setToast }/>:section==='customers'?<CustomersPage getHeaders={getHeaders } setToast={setToast }/>:<div className="operations-list"><div className="page-tabs">{[['requests','Requests'],['bookings','Bookings'],['payments','Payments'],['support','Support']].map(([key,label])=><button className={tab===key?'active':'' } key={key } onClick={()=>setTab(key) }>{label }<span>{rows[key].length }</span></button>) }</div>{tab==='requests'?rows.requests.map(item=><article className="operation-card" key={item.id }><div><strong>{item.type?.replaceAll('_',' ') }  {item.profiles?.full_name||'Player' }</strong><span>{item.message }</span><small>{item.bookings?.booking_date }  {item.status }</small></div>{['PENDING','OPEN'].includes(item.status)&&<aside><button className="small-action" onClick={()=>review(item,'APPROVED') }>Approve</button><button className="small-action secondary-action" onClick={()=>review(item,'REJECTED') }>Decline</button></aside> }</article>):tab==='support'?rows.support.filter(item=>messageFilter==='ALL'||item.status===messageFilter).map(item=><article className="operation-card" key={item.id }><div><strong>{item.profiles?.full_name||item.contact_email||'Player' }  {item.status }</strong><span>{item.message }</span><small>{new Date(item.created_at).toLocaleString() } ? {Math.floor((Date.now()-new Date(item.created_at).getTime())/3600000) }h old</small></div><select value={item.status } onChange={async e=>{const staffNote=window.prompt('Required staff note');if(!staffNote)return;try{await adminFetch(`/api/staff/support-messages/${item.id }`,{method:'PATCH',body:JSON.stringify({status:e.target.value,staffNote }) });await load() }catch(error){setToast(error.message) } } }><option>OPEN</option><option>IN_PROGRESS</option><option>RESOLVED</option></select><button className="small-action" onClick={async()=>{const note=window.prompt('Staff response / note');if(note){await adminFetch(`/api/staff/support-messages/${item.id }`,{method:'PATCH',body:JSON.stringify({status:'RESOLVED',staffNote:note }) });await load();setToast('Support message updated.') } } }>Mark reviewed</button></article>):tab==='bookings'?rows.bookings.map(item=><article className="operation-card" key={item.id }><div><strong>{item.courts?.name }  {item.profiles?.full_name }</strong><small>{item.booking_date }  {item.status }</small></div></article>):rows.payments.map(item=><article className="operation-card" key={item.id }><div><strong>{item.bookings?.courts?.name }  {item.status }</strong><small>{currency(item.amount) }  {item.provider }</small></div></article>) }</div> }</>
+  const dashboardView=section==='dashboard'; const sectionTitles={dashboard:'Today at a glance.',bookings:'Bookings & calendar.',transactions:'Transactions & payment review.',reports:'Money summary.',customers:'Customer management.',requests:'Requests & support.' }; const sectionDescriptions={dashboard:'Live court operations, payments, and items that need attention.',bookings:'Search and manage reservations across the schedule.',transactions:'Review gateway payments and record staff payments or refunds.',reports:"Today's bookings, court rent, and payments received. Choose a week, month, or custom date range.",requests:'Respond to player requests and support messages.' };
+   return <>{section!=='customers'&&<PageHeading eyebrow="OPERATIONS" title={sectionTitles[section]||sectionTitles.requests } description={sectionDescriptions[section]||sectionDescriptions.requests } action={<button className="outline-button" disabled={loading } onClick={dashboardView?load:section==='reports'?()=>setReportRefreshVersion(version=>version+1):()=>loadAdmin() }>Refresh <ArrowDown size={14 }/></button> } /> }{loading?<div className="feature-empty">Loading operations</div>:dashboardView?<DashboardView data={dashboard } navigate={setSection }/>:section==='bookings'?<BookingsAdmin data={adminData } date={date } setDate={setDate } filter={filter } setFilter={setFilter } courtFilter={courtFilter } setCourtFilter={setCourtFilter } range={range } setRange={setRange } setToast={setToast } adminFetch={adminFetch } editing={bookingEdit } setEditing={setBookingEdit } form={bookingForm } setForm={setBookingForm } query={playerSearch } setQuery={setPlayerSearch } players={players } setPlayers={setPlayers }/>:section==='transactions'?<TransactionsAdmin data={adminData } adminFetch={adminFetch } setToast={setToast }/>:section==='reports'?<ReportsPage getHeaders={getHeaders } setToast={setToast } refreshVersion={reportRefreshVersion }/>:section==='customers'?<CustomersPage getHeaders={getHeaders } setToast={setToast }/>:<div className="operations-list"><div className="page-tabs">{[['requests','Requests'],['bookings','Bookings'],['payments','Payments'],['support','Support']].map(([key,label])=><button className={tab===key?'active':'' } key={key } onClick={()=>setTab(key) }>{label }<span>{rows[key].length }</span></button>) }</div>{tab==='requests'?rows.requests.map(item=><article className="operation-card" key={item.id }><div><strong>{item.type?.replaceAll('_',' ') }  {item.profiles?.full_name||'Player' }</strong><span>{item.message }</span><small>{item.bookings?.booking_date }  {item.status }</small></div>{['PENDING','OPEN'].includes(item.status)&&<aside><button className="small-action" onClick={()=>review(item,'APPROVED') }>Approve</button><button className="small-action secondary-action" onClick={()=>review(item,'REJECTED') }>Decline</button></aside> }</article>):tab==='support'?rows.support.filter(item=>messageFilter==='ALL'||item.status===messageFilter).map(item=><article className="operation-card" key={item.id }><div><strong>{item.profiles?.full_name||item.contact_email||'Player' }  {item.status }</strong><span>{item.message }</span><small>{new Date(item.created_at).toLocaleString() } ? {Math.floor((Date.now()-new Date(item.created_at).getTime())/3600000) }h old</small></div><select value={item.status } onChange={async e=>{const staffNote=window.prompt('Required staff note');if(!staffNote)return;try{await adminFetch(`/api/staff/support-messages/${item.id }`,{method:'PATCH',body:JSON.stringify({status:e.target.value,staffNote }) });await load() }catch(error){setToast(error.message) } } }><option>OPEN</option><option>IN_PROGRESS</option><option>RESOLVED</option></select><button className="small-action" onClick={async()=>{const note=window.prompt('Staff response / note');if(note){await adminFetch(`/api/staff/support-messages/${item.id }`,{method:'PATCH',body:JSON.stringify({status:'RESOLVED',staffNote:note }) });await load();setToast('Support message updated.') } } }>Mark reviewed</button></article>):tab==='bookings'?rows.bookings.map(item=><article className="operation-card" key={item.id }><div><strong>{item.courts?.name }  {item.profiles?.full_name }</strong><small>{item.booking_date }  {item.status }</small></div></article>):rows.payments.map(item=><article className="operation-card" key={item.id }><div><strong>{item.bookings?.courts?.name }  {item.status }</strong><small>{currency(item.amount) }  {item.provider }</small></div></article>) }</div> }</>
  }
 
 function AdminPage({ getHeaders, setToast  }) {
@@ -1028,7 +1102,7 @@ function DashboardView({data,navigate}) {
 }
 function BookingsAdmin({data,date,setDate,filter,setFilter,courtFilter,setCourtFilter,range,setRange,setToast,adminFetch,editing,setEditing,form,setForm,query,setQuery,players,setPlayers}) {
   const [now,setNow]=useState(()=>new Date())
-  const playerSearchRequest=useRef(0)
+  const playerSearchRequest=useRef(0),calendarScrollRef=useRef(null),autoScrolledDateRef=useRef('')
   useEffect(()=>{
     let interval
     const timer=window.setTimeout(()=>{
@@ -1079,6 +1153,24 @@ function BookingsAdmin({data,date,setDate,filter,setFilter,courtFilter,setCourtF
   const days=dayMode?[date]:Array.from({length:7},(_,index)=>{const day=new Date(selectedDate);day.setDate(day.getDate()-day.getDay()+index);return day.toLocaleDateString('en-CA')})
   const calendarCourts=data.courts.filter(court=>courtFilter==='ALL'||court.id===courtFilter)
   const hours=Array.from({length:18},(_,index)=>index+6).concat(0)
+  const venueTime=Object.fromEntries(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Manila',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(now).filter(part=>part.type!=='literal').map(part=>[part.type,Number(part.value)]))
+  const currentHour=venueTime.hour,currentMinute=venueTime.minute
+  useEffect(()=>{
+    if(!dayMode||date!==today){autoScrolledDateRef.current='';return}
+    if(autoScrolledDateRef.current===date)return
+    const frame=window.requestAnimationFrame(()=>{
+      const scroller=calendarScrollRef.current
+      const targetHour=currentHour>=6?currentHour:6
+      const currentColumn=scroller?.querySelector(`[data-calendar-date="${date}"][data-calendar-hour="${targetHour}"]`)
+      if(!scroller||!currentColumn)return
+      const scrollBounds=scroller.getBoundingClientRect(),targetBounds=currentColumn.getBoundingClientRect()
+      const stickyHeader=scroller.querySelector('.calendar-day-heading')
+      const headerHeight=stickyHeader?.getBoundingClientRect().height||0
+      scroller.scrollTo({top:Math.max(0,scroller.scrollTop+targetBounds.top-scrollBounds.top-headerHeight-8),behavior:'auto'})
+      autoScrolledDateRef.current=date
+    })
+    return()=>window.cancelAnimationFrame(frame)
+  },[dayMode,date,today,currentHour])
   const matchingDay=day=>rows.filter(booking=>booking.booking_date===day&&(filter==='ALL'||booking.status===filter)&&(courtFilter==='ALL'||booking.court_id===courtFilter))
   const calendarGroupsByDay=new Map()
   const groupedCalendarBookings=day=>{
@@ -1129,9 +1221,11 @@ function BookingsAdmin({data,date,setDate,filter,setFilter,courtFilter,setCourtF
       <div className="month-weekdays">{['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(day=><div key={day}>{day}</div>)}</div>
       <div className="month-days">{monthDays.map(day=>{
         const current=new Date(`${day}T12:00:00`),events=matchingDay(day),inMonth=current.getMonth()===selectedDate.getMonth()
+        const showMonth=!inMonth||current.getDate()===1
+        const moreCount=Math.max(0,events.length-2)
         return <button type="button" key={day} className={`month-day ${inMonth?'':'outside-month'} ${day===date?'selected':''} ${day===today?'current-day':''} ${isPast(day)?'past-day':''}`} onClick={()=>{setDate(day);setRange('day')}}>
-          <span className="month-day-number">{current.getDate()}</span>
-          <span className="month-day-events">{events.slice(0,4).map(booking=><span className={`month-event ${booking.status.toLowerCase()} ${booking.status==='CANCELLED'?'':'customer-color'} ${isPast(day)?'past-booking':''}`} key={booking.id} style={booking.status==='CANCELLED'?undefined:calendarBookingColor(booking,customerColors)}>{booking.start_time.slice(0,5)} {booking.courts?.name} · {booking.profiles?.full_name||booking.guest_name||'Walk-in'}</span>)}{events.length>4&&<small className="month-more">View {events.length-4} more</small>}</span>
+          <span className={`month-day-number ${showMonth?'has-month':''}`}><span>{current.getDate()}</span>{showMonth&&<small>{current.toLocaleDateString('en-PH',{month:'short'})}</small>}</span>
+          <span className="month-day-events">{events.slice(0,2).map(booking=><span className={`month-event ${booking.status.toLowerCase()} ${booking.status==='CANCELLED'?'':'customer-color'} ${isPast(day)?'past-booking':''}`} key={booking.id} style={booking.status==='CANCELLED'?undefined:calendarBookingColor(booking,customerColors)}>{booking.start_time.slice(0,5)} {booking.courts?.name} · {booking.profiles?.full_name||booking.guest_name||'Walk-in'}</span>)}{moreCount>0&&<small className="month-more" title="Open the day view to see all bookings">+{moreCount} more</small>}</span>
         </button>
       })}</div>
     </div>:<>
@@ -1140,7 +1234,7 @@ function BookingsAdmin({data,date,setDate,filter,setFilter,courtFilter,setCourtF
         <strong>{dayMode?selectedDate.toLocaleDateString('en-PH',{weekday:'long',month:'long',day:'numeric',year:'numeric'}):'Week schedule'}</strong>
         <span className="calendar-live-clock"><i/>Manila · {liveClock}</span>
       </div>
-      <div className={`google-calendar ${dayMode?'is-day':''}`}><div className="google-calendar-scroll">
+      <div className={`google-calendar ${dayMode?'is-day':''}`}><div className="google-calendar-scroll" ref={calendarScrollRef}>
         <div className="google-calendar-grid" style={{'--calendar-columns':dayMode?1:7}}>
           <div className="calendar-corner">GMT+8</div>
           {days.map(day=><button type="button" className={`calendar-day-heading ${day===today?'current-day':''} ${isPast(day)?'past-day':''}`} key={day} onClick={()=>{setDate(day);setRange('day')}}>
@@ -1148,9 +1242,9 @@ function BookingsAdmin({data,date,setDate,filter,setFilter,courtFilter,setCourtF
           </button>)}
           {hours.map(hour=><React.Fragment key={hour}>
             <div className="calendar-hour-label">{hour===0?<>12-1 AM<br/><small>Next day</small></>:formatTime(`${String(hour).padStart(2,'0')}:00`)}</div>
-            {days.map(day=>{const slotDate=businessDateForCalendarSlot(day,hour);return <div className={`calendar-day-column ${day===today?'current-day-column':''} ${isPast(slotDate)?'past-day-column':''}`} key={`${day}-${hour}`}>
+            {days.map(day=>{const slotDate=businessDateForCalendarSlot(day,hour);return <div className={`calendar-day-column ${day===today?'current-day-column':''} ${isPast(slotDate)?'past-day-column':''}`} data-calendar-date={slotDate} data-calendar-hour={hour} key={`${day}-${hour}`}>
               <span className="calendar-hour-line"/>
-              {slotDate===today&&now.getHours()===hour&&<span className="calendar-now-line" style={{'--now-offset':`${now.getMinutes()/60*100}%`}}/>}
+              {slotDate===today&&currentHour===hour&&<span className="calendar-now-line" style={{'--now-offset':`${currentMinute/60*100}%`}}/>}
               <div className="calendar-events">{groupedCalendarBookings(slotDate).filter(group=>Math.floor(group.startMinutes/60)===hour).map(group=><CalendarBookingEvent key={`${group.bookingDate}-${group.startMinutes}-${group.bookings[0].id}`} group={group} courts={calendarCourts} past={isPast(slotDate)} adminFetch={adminFetch} customerColors={customerColors} onEdit={booking=>{openForm(booking);setForm(current=>({...current,playerId:booking.player_id,courtId:booking.court_id,date:booking.booking_date,startTime:booking.start_time.slice(0,5),durationHours:booking.duration_hours,action:'RESCHEDULE'}))}}/>)}</div>
             </div>})}
           </React.Fragment>)}
@@ -1161,28 +1255,343 @@ function BookingsAdmin({data,date,setDate,filter,setFilter,courtFilter,setCourtF
   </>
 }
 
-function TransactionsAdmin({data,adminFetch,setToast }){const [status,setStatus]=useState('ALL');const [adjustments,setAdjustments]=useState(false);const rows=data.payments.filter(p=>status==='ALL'||p.status===status);
-const transactions=groupPaymentTransactions(rows);
-function download(){
-  const csv=['Payments,Bookings,Courts,Player,Amount,Status,Source,Reference,Created',...transactions.map(transaction=>{
-    const firstBooking=transaction.bookings[0];
-    const player=firstBooking?.profiles?.full_name||firstBooking?.guest_name||'Walk-in';
-    const courts=[...new Set(transaction.bookings.map(booking=>booking.courts?.name).filter(Boolean))];
-    return [transaction.payments.map(payment=>payment.id).join(';'),transaction.bookings.map(booking=>booking.id).join(';'),courts.join(';'),player,transaction.amount.toFixed(2),transaction.status,transaction.provider,transaction.receiptReference,transaction.createdAt].map(value=>`"${String(value??'').replaceAll('"','""')}"`).join(',');
-  })].join('\n');
-  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='transactions.csv';a.click();URL.revokeObjectURL(a.href);
-}async function post(path,body){try{const result=await adminFetch(path,{method:'POST',body:JSON.stringify(body) });setToast(result.emailStatus==='failed'?'Payment recorded, but its confirmation email failed: '+result.emailError:'Transaction recorded.');window.location.reload() }catch(error){setToast(error.message) } }async function viewReceipt(path){const tab=window.open('about:blank','_blank');try{const {data,error }=await supabase.storage.from('payment-receipts').createSignedUrl(path,60);if(error)throw error;if(tab)tab.location.href=data.signedUrl;else setToast('Allow pop-ups to view the receipt.') }catch(error){tab?.close();setToast(error.message||'Receipt could not be opened.') } }return <><div className="admin-toolbar"><select value={status } onChange={e=>setStatus(e.target.value) }><option>ALL</option>{['PENDING','CONFIRMED','FAILED','REFUND_ARRANGED','REVIEW_REQUIRED'].map(s=><option key={s }>{s }</option>) }</select><button className="small-action" onClick={download }>Export CSV</button><button className="small-action" onClick={()=>setAdjustments(!adjustments) }>Adjustments</button></div>{adjustments?<div className="operations-list">{data.adjustments.map(a=><article className="operation-card" key={a.id }><div><strong>{a.type.replaceAll('_',' ') }  {currency(a.amount) }</strong><span>{a.reference }  {a.staff_note }</span><small>{a.profiles?.full_name }  {new Date(a.created_at).toLocaleString() }</small></div></article>) }</div>:<><form className="admin-edit-form" onSubmit={e=>{e.preventDefault();const f=new FormData(e.currentTarget);post('/api/admin/transactions/manual-payment',{bookingIds:String(f.get('bookingIds')).split(',').map(x=>x.trim()),amount:Number(f.get('amount')),method:f.get('method'),reference:f.get('reference'),staffNote:f.get('note') }) } }><strong>Record staff payment</strong><input name="bookingIds" placeholder="Booking UUID(s), comma separated" required/><input name="amount" type="number" min="0.01" step="0.01" placeholder="Exact total amount" required/><input name="method" placeholder="Cash / bank transfer" required/><input name="reference" placeholder="Payment reference" required/><input name="note" placeholder="Staff note" required/><button className="small-action">Record payment</button></form><div className="operations-list">{transactions.map(transaction=><AdminTransactionCard key={transaction.id} transaction={transaction} post={post} viewReceipt={viewReceipt}/> ) }</div></> }</> }
+function TransactionsAdmin({ data, adminFetch, setToast }) {
+  const [period, setPeriod] = useState('today')
+  const [payments, setPayments] = useState([])
+  const [paymentLoading, setPaymentLoading] = useState(true)
+  const [paymentError, setPaymentError] = useState('')
+  const [status, setStatus] = useState('ALL')
+  const [adjustments, setAdjustments] = useState(false)
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' })
+  const { from, to } = getReportDateRange(period, today)
+  const adminFetchRef = useRef(adminFetch)
+  adminFetchRef.current = adminFetch
 
-function ReportsPage({getHeaders,setToast}) {
-  const today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Manila'}),monthStart=`${today.slice(0,7)}-01`
-  const [from,setFrom]=useState(monthStart),[to,setTo]=useState(today),[preset,setPreset]=useState('month'),[report,setReport]=useState(null),[loading,setLoading]=useState(false)
-  const readable=value=>new Date(`${value}T12:00:00`).toLocaleDateString('en-PH',{month:'short',day:'numeric',year:'numeric'})
-  async function load(){if(from>to){setToast('Start date must be on or before end date.');return}setLoading(true);try{const response=await fetch(`/api/admin/reports?from=${from}&to=${to}`,{headers:await getHeaders()}),body=await responseJson(response);if(!response.ok)throw new Error(body.error);setReport(body)}catch(error){setToast(error.message)}finally{setLoading(false)}}
-  useEffect(()=>{load()},[])
-  const method=payment=>payment.provider?.startsWith('STAFF_RECORDED:')?payment.provider.slice('STAFF_RECORDED:'.length).replaceAll('_',' '):(payment.provider||'Payment gateway').replaceAll('_',' ')
-  const reference=payment=>payment.receipt_reference||payment.provider_payment_id||'Not provided'
-  function csv(){if(!report)return;const rows=[['payment date','booking date','court','customer','status','method','reference','amount'],...report.payments.map(payment=>[payment.created_at,payment.bookings?.booking_date,payment.bookings?.courts?.name,payment.bookings?.player?.full_name||payment.bookings?.guest_name,payment.status,method(payment),reference(payment),payment.amount])],content=rows.map(row=>row.map(value=>`"${String(value??'').replaceAll('"','""')}"`).join(',')).join('\n'),anchor=document.createElement('a');anchor.href=URL.createObjectURL(new Blob([content],{type:'text/csv'}));anchor.download=`transactions-${from}-${to}.csv`;anchor.click();URL.revokeObjectURL(anchor.href)}
-  return <><PageHeading eyebrow="ADMIN REPORTS" title="Money summary." description="Bookings use their booking date. Transactions use the date payment was recorded. Dates shown in Asia/Manila."/><div className="report-range-panel"><div className="report-range-presets"><button type="button" className={preset==='month'?'active':''} onClick={()=>{setPreset('month');setFrom(monthStart);setTo(today)}}>This month</button><button type="button" className={preset==='custom'?'active':''} onClick={()=>setPreset('custom')}>Custom range</button></div><div className="report-range-fields"><label><span>From</span><input aria-label="Start date" type="date" value={from} onChange={event=>{setPreset('custom');setFrom(event.target.value)}}/><small>{readable(from)}</small></label><span>to</span><label><span>To</span><input aria-label="End date" type="date" value={to} onChange={event=>{setPreset('custom');setTo(event.target.value)}}/><small>{readable(to)}</small></label><button className="small-action" onClick={load} disabled={loading||from>to}>{loading?'Loading…':'Run report'}</button><button className="small-action" onClick={csv} disabled={!report}>Export transactions CSV</button></div></div>{report&&<><div className="admin-metrics">{[['Confirmed bookings',report.bookingCount],['Cancellations',report.cancellationCount],['Utilization',`${(report.utilization*100).toFixed(1)}%`],['Booked revenue',currency(report.bookedRevenue)],['Confirmed payments',currency(report.confirmedRevenue)],['Difference',currency(report.reconciliationDifference)]].map(([label,value])=><article key={label}><span>{label}</span><strong>{value}</strong></article>)}</div><section className="admin-section"><h2>Recent transactions</h2>{report.payments.length?<div className="report-table-wrap"><table className="report-table"><thead><tr><th>Payment date</th><th>Customer / court</th><th>Method</th><th>Status</th><th>Reference</th><th>Amount</th></tr></thead><tbody>{report.payments.map(payment=><tr key={payment.id}><td>{new Date(payment.created_at).toLocaleString('en-PH',{timeZone:'Asia/Manila',dateStyle:'medium',timeStyle:'short'})}</td><td><strong>{payment.bookings?.player?.full_name||payment.bookings?.guest_name||'Walk-in'}</strong><small>{payment.bookings?.courts?.name||'Court'} · booking {payment.bookings?.booking_date||'date unavailable'}</small></td><td>{method(payment)}</td><td><span className={`report-payment-status status-${payment.status.toLowerCase()}`} aria-label={`Payment status: ${payment.status.replaceAll('_', ' ')}`}>{payment.status.replaceAll('_', ' ')}</span></td><td>{reference(payment)}</td><td>{currency(payment.amount)}</td></tr>)}</tbody></table></div>:<p>No transactions recorded in this date range.</p>}</section><section className="admin-section"><h2>Confirmed payment totals by method</h2>{Object.entries(report.paymentMethods).map(([name,total])=><article className="operation-card" key={name}><strong>{name.replaceAll('_',' ')}</strong><span>{currency(total)}</span></article>)}</section></>}</>
+  useEffect(() => {
+    let active = true
+    let refreshing = false
+    const loadPayments = async () => {
+      if (refreshing) return
+      refreshing = true
+      setPaymentLoading(true)
+      setPaymentError('')
+      try {
+        const params = new URLSearchParams({ from, to })
+        const result = await adminFetchRef.current(`/api/admin/transactions?${params}`)
+        if (active) setPayments(result)
+      } catch (error) {
+        if (active) {
+          setPayments([])
+          setPaymentError(error.message || 'Transactions could not be loaded.')
+        }
+      } finally {
+        refreshing = false
+        if (active) setPaymentLoading(false)
+      }
+    }
+    loadPayments()
+    const timer = window.setInterval(loadPayments, 30_000)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+    }
+  }, [from, to, data.payments])
+
+  const rows = payments.filter(payment => status === 'ALL' || payment.status === status)
+  const transactions = groupPaymentTransactions(rows)
+  const summary = summarizeConfirmedPayments(payments)
+
+  function download() {
+    const csv = ['Payments,Bookings,Courts,Player,Amount,Status,Source,Reference,Created', ...transactions.map(transaction => {
+      const firstBooking = transaction.bookings[0]
+      const player = firstBooking?.profiles?.full_name || firstBooking?.guest_name || 'Walk-in'
+      const courts = [...new Set(transaction.bookings.map(booking => booking.courts?.name).filter(Boolean))]
+      return [transaction.payments.map(payment => payment.id).join(';'), transaction.bookings.map(booking => booking.id).join(';'), courts.join(';'), player, transaction.amount.toFixed(2), transaction.status, transaction.provider, transaction.receiptReference, transaction.createdAt].map(value => `"${String(value ?? '').replaceAll('"', '""')}"`).join(',')
+    })].join('\n')
+    const anchor = document.createElement('a')
+    anchor.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }))
+    anchor.download = `transactions-${from}-to-${to}.csv`
+    anchor.click()
+    URL.revokeObjectURL(anchor.href)
+  }
+
+  async function post(path, body) {
+    try {
+      const result = await adminFetch(path, { method: 'POST', body: JSON.stringify(body) })
+      setToast(result.emailStatus === 'failed' ? `Payment recorded, but its confirmation email failed: ${result.emailError}` : 'Transaction recorded.')
+      window.location.reload()
+    } catch (error) {
+      setToast(error.message)
+    }
+  }
+
+  async function viewReceipt(path) {
+    const tab = window.open('about:blank', '_blank')
+    try {
+      const { data: receipt, error } = await supabase.storage.from('payment-receipts').createSignedUrl(path, 60)
+      if (error) throw error
+      if (tab) tab.location.href = receipt.signedUrl
+      else setToast('Allow pop-ups to view the receipt.')
+    } catch (error) {
+      tab?.close()
+      setToast(error.message || 'Receipt could not be opened.')
+    }
+  }
+
+  return <>
+    <div className="transaction-period-panel">
+      <div className="transaction-period-controls" role="group" aria-label="Transaction date range">
+        {[['today', 'Today'], ['week', 'This week'], ['month', 'This month']].map(([value, label]) => <button type="button" key={value} className={period === value ? 'active' : ''} aria-pressed={period === value} onClick={() => setPeriod(value)}>{label}</button>)}
+      </div>
+      <span>Payment date · {from === to ? from : `${from} to ${to}`} · Manila time</span>
+    </div>
+    {paymentError && <div className="transaction-load-error" role="alert">{paymentError}</div>}
+    {!paymentLoading && !paymentError && <section className="transaction-summary-grid" aria-label="Confirmed payment summary">
+      <article className="transaction-summary-card transaction-summary-total"><span>Confirmed payments</span><strong>{currency(summary.total)}</strong><small>{summary.count} transactions · {period === 'today' ? 'today' : period === 'week' ? 'week to date' : 'month to date'}</small></article>
+      {Object.entries(summary.modes).map(([mode, item]) => <article className="transaction-summary-card" key={mode}>
+        <span>{paymentModeLabels[mode]}</span><strong>{currency(item.amount)}</strong><small>{item.count} {item.count === 1 ? 'payment' : 'payments'}</small>
+      </article>)}
+    </section>}
+    <div className="admin-toolbar">
+      <select value={status} onChange={event => setStatus(event.target.value)}><option>ALL</option>{['PENDING', 'CONFIRMED', 'FAILED', 'REFUND_ARRANGED', 'REVIEW_REQUIRED'].map(value => <option key={value}>{value}</option>)}</select>
+      <button className="small-action" onClick={download}>Export CSV</button>
+      <button className="small-action" onClick={() => setAdjustments(!adjustments)}>Adjustments</button>
+    </div>
+    {adjustments
+      ? <div className="operations-list">{(data.adjustments || []).map(adjustment => <article className="operation-card" key={adjustment.id}><div><strong>{adjustment.type.replaceAll('_', ' ')} {currency(adjustment.amount)}</strong><span>{adjustment.reference} {adjustment.staff_note}</span><small>{adjustment.profiles?.full_name} {new Date(adjustment.created_at).toLocaleString()}</small></div></article>)}</div>
+      : <>
+        <form className="admin-edit-form" onSubmit={event => { event.preventDefault(); const form = new FormData(event.currentTarget); post('/api/admin/transactions/manual-payment', { bookingIds: String(form.get('bookingIds')).split(',').map(value => value.trim()), amount: Number(form.get('amount')), method: form.get('method'), reference: form.get('reference'), staffNote: form.get('note') }) }}>
+          <strong>Record staff payment</strong><input name="bookingIds" placeholder="Booking UUID(s), comma separated" required/><input name="amount" type="number" min="0.01" step="0.01" placeholder="Exact total amount" required/><input name="method" placeholder="Cash / bank transfer" required/><input name="reference" placeholder="Payment reference" required/><input name="note" placeholder="Staff note" required/><button className="small-action">Record payment</button>
+        </form>
+        {paymentLoading ? <div className="feature-empty">Loading transactions…</div> : paymentError ? null : transactions.length === 0 ? <div className="feature-empty">No transactions recorded for this period.</div> : <div className="operations-list">{transactions.map(transaction => <AdminTransactionCard key={transaction.id} transaction={transaction} post={post} viewReceipt={viewReceipt}/>)}</div>}
+      </>}
+  </>
+}
+
+function ReportDatePicker({ label, value, today, onSelect }) {
+  const [open, setOpen] = useState(false)
+  const [calendarMonth, setCalendarMonth] = useState(value.slice(0, 7))
+  const pickerRef = useRef(null)
+  const triggerRef = useRef(null)
+  const pickerId = `report-date-${label.toLowerCase().replaceAll(' ', '-')}`
+  const firstOfMonth = new Date(`${calendarMonth}-01T12:00:00Z`)
+  const gridStart = new Date(firstOfMonth)
+  gridStart.setUTCDate(1 - firstOfMonth.getUTCDay())
+  const days = Array.from({ length: 42 }, (_, index) => {
+    const date = new Date(gridStart)
+    date.setUTCDate(gridStart.getUTCDate() + index)
+    return {
+      date: date.toISOString().slice(0, 10),
+      day: date.getUTCDate(),
+      outsideMonth: date.getUTCMonth() !== firstOfMonth.getUTCMonth(),
+    }
+  })
+
+  useEffect(() => {
+    if (!open) return
+    const closeOnOutsideClick = event => {
+      if (!pickerRef.current?.contains(event.target)) setOpen(false)
+    }
+    const closeOnEscape = event => {
+      if (event.key === 'Escape') {
+        setOpen(false)
+        triggerRef.current?.focus()
+      }
+    }
+    document.addEventListener('pointerdown', closeOnOutsideClick)
+    document.addEventListener('keydown', closeOnEscape)
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutsideClick)
+      document.removeEventListener('keydown', closeOnEscape)
+    }
+  }, [open])
+
+  function showCalendar() {
+    setCalendarMonth(value.slice(0, 7))
+    setOpen(true)
+  }
+
+  function moveMonth(offset) {
+    const month = new Date(`${calendarMonth}-01T12:00:00Z`)
+    month.setUTCMonth(month.getUTCMonth() + offset)
+    setCalendarMonth(month.toISOString().slice(0, 7))
+  }
+
+  const monthLabel = firstOfMonth.toLocaleDateString('en-PH', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+  const displayDate = new Date(`${value}T12:00:00Z`).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+
+  return <div className={`report-date-picker ${label === 'To' ? 'report-date-picker-to' : ''}`} ref={pickerRef}>
+    <span>{label}</span>
+    <button ref={triggerRef} type="button" className="report-date-trigger" aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? pickerId : undefined} onClick={() => open ? setOpen(false) : showCalendar()}>
+      <span>{displayDate}</span><CalendarDays size={15} aria-hidden="true"/>
+    </button>
+    {open && <div className="report-date-popover" id={pickerId} role="dialog" aria-label={`Choose ${label.toLowerCase()}`}>
+      <div className="report-calendar-heading">
+        <button type="button" aria-label="Previous month" onClick={() => moveMonth(-1)}><ChevronLeft size={16}/></button>
+        <strong>{monthLabel}</strong>
+        <button type="button" aria-label="Next month" onClick={() => moveMonth(1)}><ChevronRight size={16}/></button>
+      </div>
+      <div className="report-calendar-weekdays" aria-hidden="true">{['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map(day => <span key={day}>{day}</span>)}</div>
+      <div className="report-calendar-days">
+        {days.map(day => <button
+          type="button"
+          key={day.date}
+          className={`report-calendar-day ${day.outsideMonth ? 'is-outside-month' : ''} ${day.date === value ? 'is-selected' : ''} ${day.date === today ? 'is-today' : ''}`}
+          aria-label={new Date(`${day.date}T12:00:00Z`).toLocaleDateString('en-PH', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' })}
+          aria-pressed={day.date === value}
+          aria-current={day.date === today ? 'date' : undefined}
+          onClick={() => { onSelect(day.date); setOpen(false) }}
+        >{day.day}</button>)}
+      </div>
+    </div>}
+  </div>
+}
+
+function ReportsPage({getHeaders,setToast,refreshVersion}) {
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' })
+  const [from, setFrom] = useState(today)
+  const [to, setTo] = useState(today)
+  const [preset, setPreset] = useState('today')
+  const [report, setReport] = useState(null)
+  const [loading, setLoading] = useState(false)
+  const requestId = useRef(0)
+  const readable = value => new Date(`${value}T12:00:00Z`).toLocaleDateString('en-PH', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })
+
+  async function load(rangeFrom = from, rangeTo = to) {
+    if (rangeFrom > rangeTo) {
+      setToast('Start date must be on or before end date.')
+      return
+    }
+    const currentRequest = ++requestId.current
+    setLoading(true)
+    try {
+      const params = new URLSearchParams({ from: rangeFrom, to: rangeTo })
+      const response = await fetch(`/api/admin/reports?${params}`, { headers: await getHeaders() })
+      const body = await responseJson(response)
+      if (!response.ok) throw new Error(body.error)
+      if (currentRequest === requestId.current) setReport(body)
+    } catch (error) {
+      if (currentRequest === requestId.current) setToast(error.message)
+    } finally {
+      if (currentRequest === requestId.current) setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void load()
+    return () => { requestId.current += 1 }
+  }, [refreshVersion])
+
+  function choosePeriod(period) {
+    const range = getReportDateRange(period, today)
+    setPreset(period)
+    setFrom(range.from)
+    setTo(range.to)
+    void load(range.from, range.to)
+  }
+
+  function chooseDate(which, date) {
+    setPreset('custom')
+    if (which === 'from') {
+      setFrom(date)
+      if (date > to) setTo(date)
+    } else {
+      setTo(date)
+      if (date < from) setFrom(date)
+    }
+  }
+
+  const method = payment => payment.provider?.startsWith('STAFF_RECORDED:')
+    ? payment.provider.slice('STAFF_RECORDED:'.length).replaceAll('_', ' ')
+    : (payment.provider || 'Payment gateway').replaceAll('_', ' ')
+  const reference = payment => payment.receipt_reference || payment.provider_payment_id || 'Not provided'
+
+  function csv() {
+    if (!report) return
+    const rows = [
+      ['payment date', 'booking date', 'court', 'customer', 'status', 'method', 'reference', 'amount'],
+      ...report.payments.map(payment => [
+        payment.created_at,
+        payment.bookings?.booking_date,
+        payment.bookings?.courts?.name,
+        payment.bookings?.player?.full_name || payment.bookings?.guest_name,
+        payment.status,
+        method(payment),
+        reference(payment),
+        payment.amount,
+      ]),
+    ]
+    const content = rows.map(row => row.map(value => `"${String(value ?? '').replaceAll('"', '""')}"`).join(',')).join('\n')
+    const anchor = document.createElement('a')
+    anchor.href = URL.createObjectURL(new Blob([content], { type: 'text/csv' }))
+    anchor.download = `transactions-${report.from}-${report.to}.csv`
+    anchor.click()
+    URL.revokeObjectURL(anchor.href)
+  }
+
+  const weekRange = getReportDateRange('week', today)
+  const monthRange = getReportDateRange('month', today)
+  const reportPeriod = report
+    ? report.from === today && report.to === today
+      ? 'Today’s court summary'
+      : report.from === weekRange.from && report.to === today
+        ? 'This week to date'
+        : report.from === monthRange.from && report.to === today
+          ? 'This month to date'
+          : 'Selected date summary'
+    : ''
+  const reportRange = report ? `${readable(report.from)}${report.from === report.to ? '' : ` – ${readable(report.to)}`}` : ''
+
+  return <>
+    <div className="report-range-panel">
+      <div className="report-range-presets" aria-label="Report period">
+        <button type="button" className={preset === 'today' ? 'active' : ''} aria-pressed={preset === 'today'} onClick={() => choosePeriod('today')}>Today</button>
+        <button type="button" className={preset === 'week' ? 'active' : ''} aria-pressed={preset === 'week'} onClick={() => choosePeriod('week')}>This week</button>
+        <button type="button" className={preset === 'month' ? 'active' : ''} aria-pressed={preset === 'month'} onClick={() => choosePeriod('month')}>This month</button>
+        <button type="button" className={preset === 'custom' ? 'active' : ''} aria-pressed={preset === 'custom'} onClick={() => setPreset('custom')}>Choose dates</button>
+      </div>
+      <div className="report-range-fields">
+        <ReportDatePicker label="From" value={from} today={today} onSelect={date => chooseDate('from', date)}/>
+        <span className="report-range-to">to</span>
+        <ReportDatePicker label="To" value={to} today={today} onSelect={date => chooseDate('to', date)}/>
+        <button className="small-action" onClick={() => load()} disabled={loading || from > to}>{loading ? 'Loading…' : 'Run report'}</button>
+        <button className="small-action" onClick={csv} disabled={!report}>Export transactions CSV</button>
+      </div>
+      <p className="report-range-note">Court rent follows the booking date; received payments follow the payment date. All dates use Asia/Manila.</p>
+    </div>
+    {report && <>
+      <div className="report-period-summary"><strong>{reportPeriod}</strong><span>{reportRange}</span></div>
+      <div className="admin-metrics">{[['Confirmed bookings', report.bookingCount], ['Cancellations', report.cancellationCount], ['Utilization', `${(report.utilization * 100).toFixed(1)}%`], ['Court rent booked', currency(report.bookedRevenue)], ['Payments received', currency(report.confirmedRevenue)], ['Difference', currency(report.reconciliationDifference)]].map(([label, value]) => <article key={label}><span>{label}</span><strong>{value}</strong></article>)}</div>
+      <section className="admin-section">
+        <h2>Court rent by court</h2>
+        {report.courts.length ? <div className="report-table-wrap"><table className="report-table report-courts-table">
+          <thead><tr><th>Court</th><th>Confirmed bookings</th><th>Rent booked</th><th>Payments received</th><th>Hours booked</th></tr></thead>
+          <tbody>{report.courts.map(court => <tr key={court.courtId}><td><strong>{court.court}</strong></td><td>{court.bookings}</td><td>{currency(court.bookedRevenue)}</td><td>{currency(court.confirmedRevenue)}</td><td>{court.bookedHours}</td></tr>)}</tbody>
+        </table></div> : <p>No active courts are available for this report.</p>}
+      </section>
+      <section className="admin-section">
+        <h2>Transactions in this period</h2>
+        {report.payments.length ? <div className="report-table-wrap"><table className="report-table">
+          <thead><tr><th>Payment date</th><th>Customer / court</th><th>Method</th><th>Status</th><th>Reference</th><th>Amount</th></tr></thead>
+          <tbody>{report.payments.map(payment => {
+            const createdAt = new Date(payment.created_at)
+            return <tr key={payment.id}>
+              <td><time dateTime={payment.created_at}>{createdAt.toLocaleDateString('en-PH', { timeZone: 'Asia/Manila', dateStyle: 'medium' })}</time><small>{createdAt.toLocaleTimeString('en-PH', { timeZone: 'Asia/Manila', timeStyle: 'short' })}</small></td>
+              <td><strong>{payment.bookings?.player?.full_name || payment.bookings?.guest_name || 'Walk-in'}</strong><small>{payment.bookings?.courts?.name || 'Court'} · booking {payment.bookings?.booking_date || 'date unavailable'}</small></td>
+              <td>{method(payment)}</td>
+              <td><span className={`report-payment-status status-${payment.status.toLowerCase()}`} aria-label={`Payment status: ${payment.status.replaceAll('_', ' ')}`}>{payment.status.replaceAll('_', ' ')}</span></td>
+              <td>{reference(payment)}</td>
+              <td>{currency(payment.amount)}</td>
+            </tr>
+          })}</tbody>
+        </table></div> : <p>No transactions recorded in this date range.</p>}
+      </section>
+      <section className="admin-section">
+        <h2>Confirmed payment totals by method</h2>
+        {Object.entries(report.paymentMethods).map(([name, total]) => <article className="operation-card" key={name}><strong>{name.replaceAll('_', ' ')}</strong><span>{currency(total)}</span></article>)}
+      </section>
+    </>}
+  </>
 }
 function CustomersPage({getHeaders,setToast }) {
   const [query,setQuery]=useState('')
