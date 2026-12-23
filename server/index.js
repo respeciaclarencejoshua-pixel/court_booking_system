@@ -380,7 +380,7 @@ app.patch('/api/staff/requests/:id', requireUser, requireStaff, async (req, res)
   res.json(data)
 })
 app.get('/api/staff/support-messages', requireUser, requireStaff, async (_req, res) => {
-  const { data, error } = await admin.from('support_messages').select('*,profiles(full_name)').order('created_at', { ascending: false })
+  const { data, error } = await admin.from('support_messages').select('*,profiles!support_messages_player_id_fkey(full_name)').order('created_at', { ascending: false })
   if (error) return fail(res, error)
   res.json(data)
 })

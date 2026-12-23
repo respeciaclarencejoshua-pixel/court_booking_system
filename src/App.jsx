@@ -280,11 +280,6 @@ export default function App() {
   const [authModal, setAuthModal] = useState(false)
   const [authMode, setAuthMode] = useState('signin')
   const [authMessage, setAuthMessage] = useState('')
-  const [authLoading, setAuthLoading] = useState(false)
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
-  const [name, setName] = useState('')
-  const [verify, setVerify] = useState(false)
   const [dateIndex, setDateIndex] = useState(0)
   const [duration, setDuration] = useState(1)
   const [courts, setCourts] = useState([])
@@ -312,19 +307,24 @@ export default function App() {
 
   useEffect(() => {
     let active = true
+    let refreshing = false
     const refresh = async () => {
+      if (refreshing) return
+      refreshing = true
       try {
         const response = await fetch(`/api/availability?date=${dateKey(dayOptions[dateIndex]) }`, { cache: 'no-store'  })
         const body = await responseJson(response)
         if (!response.ok || !body) throw new Error(body?.error || `Court availability request failed (${response.status}).`)
         if (!active) return
         const rows = (body.courts || []).map(row => ({ ...row, type: row.description || 'Court', price: Number(row.price_per_hour), icon: row.name.match(/\d+/)?.[0] || '', accent: '#83b94b'  }))
-        setCourts(rows); setAvailability(body); setAvailabilityError('')
+        setCourts(current => current.length === rows.length && current.every((court, index) => court.id === rows[index].id && court.name === rows[index].name && court.type === rows[index].type && court.price === rows[index].price) ? current : rows)
+        setAvailability(body); setAvailabilityError('')
         setSelectedCourt(current => rows.some(row => row.id === current) ? current : rows[0]?.id || '')
        } catch (error) { if (active) setAvailabilityError(error.message || 'Court availability could not be loaded.')  }
+      finally { refreshing = false }
      }
     refresh()
-    const timer = window.setInterval(refresh, 5000)
+    const timer = window.setInterval(refresh, 15000)
     return () => { active = false; window.clearInterval(timer)  }
    }, [dateIndex])
 
@@ -406,6 +406,7 @@ export default function App() {
    }, [availability])
 
   useEffect(() => {
+    if (!user) return
     const timer = window.setInterval(() => {
       setReservations(old => {
         let expired = false
@@ -413,7 +414,9 @@ export default function App() {
           if (item.status === 'HOLD' && item.holdExpiresAt && Date.now() >= new Date(item.holdExpiresAt).getTime()) { expired = true; return { ...item, status: 'CANCELLED', paymentStatus: item.paymentStatus === 'PENDING' ? 'REVIEW_REQUIRED' : item.paymentStatus  }  }
           return item
          })
-        if (expired && user) { setToast('Your hold ended. Save your payment receipt and contact support if your payment went through.'); loadBookings()  }
+        if (!expired) return old
+        setToast('Your hold ended. Save your payment receipt and contact support if your payment went through.')
+        loadBookings()
         return next
        })
      }, 1000)
@@ -475,35 +478,13 @@ export default function App() {
       const response = await fetch('/api/bookings/holds', { method: 'POST', headers: await apiHeaders(true), body: JSON.stringify({ date: dateKey(date), durationHours: duration, slots  })  })
       const body = await responseJson(response)
       if (!response.ok) throw new Error(body.error || 'The selected court slots could not be reserved.')
-      await loadBookings()
+      await Promise.all([loadBookings(), refreshCurrentAvailability()])
       setSelectedSlots([])
       setToast(`${body.bookings.length } court slot${body.bookings.length === 1 ? '' : 's' } held together for 10 minutes. Complete payment from My bookings.`)
      } catch (error) {
-      await loadBookings()
+      await Promise.all([loadBookings(), refreshCurrentAvailability()])
       setToast(error.message)
      } finally { setProcessing(false)  }
-   }
-
-  async function authenticate(event) {
-    event.preventDefault()
-    if (!supabase) { setAuthMessage('Add Supabase credentials in .env to enable account access.'); return  }
-    setAuthLoading(true); setAuthMessage('')
-    try {
-      if (authMode === 'signup') {
-        const { data, error  } = await supabase.auth.signUp({ email, password, options: { data: { full_name: name  }, emailRedirectTo: window.location.origin  }  })
-        if (error) throw error
-        if (data.session) {
-          const headers = await apiHeaders(true)
-          await fetch('/api/profile', { method: 'PATCH', headers, body: JSON.stringify({ fullName: name  })  })
-          setAuthModal(false); setToast('Welcome to Pickle Me Court. You can make a booking now.')
-         } else { setAuthMessage('Check your email to verify your account before booking.'); setVerify(true)  }
-       } else {
-        const { error  } = await supabase.auth.signInWithPassword({ email, password  })
-        if (error) throw error
-        setAuthModal(false); setToast('Welcome back. Lets find your court.')
-       }
-     } catch (error) { setAuthMessage(error.message || 'Something went wrong. Please try again.')  }
-    finally { setAuthLoading(false)  }
    }
 
   async function signOut() { if (supabase) await supabase.auth.signOut(); setPanel('booking'); setToast('You have signed out.')  }
@@ -593,16 +574,100 @@ export default function App() {
       </section>
       <footer className="main-footer"><span> {new Date().getFullYear() } Pickle Me Court. Made for the love of the game.</span><div><a href="#help" onClick={event => { event.preventDefault(); showPage('requests')  } }>Help & support</a><span className="footer-status"><i/> {availabilityError ? 'Availability connection issue' : availability ? 'Live schedule connected' : 'Connecting to schedule' }</span></div></footer>
     </main>
-    {authModal && <div className="modal-overlay" onMouseDown={event => { if (event.target === event.currentTarget) setAuthModal(false)  } }><div className="auth-modal"><button className="modal-close" aria-label="Close" onClick={() => setAuthModal(false) }><X size={17 }/></button><div className="modal-brand"><BrandMark /><BrandName /></div><div className="eyebrow muted-eyebrow">YOUR NEXT GAME STARTS HERE</div><h2>{verify ? 'Check your inbox.' : authMode === 'signup' ? 'Create your account.' : 'Welcome back.' }</h2><p>{verify ? `We sent a verification link to ${email }. Verify your email before booking.` : authMode === 'signup' ? 'Sign up to reserve your court and keep all your bookings in one place.' : 'Sign in to reserve your court and manage your bookings.' }</p>{!verify && <form onSubmit={authenticate }>{authMode === 'signup' && <label>Full name<input value={name } onChange={event => setName(event.target.value) } placeholder="Your name" required minLength={2 }/></label> }<label>Email address<input type="email" value={email } onChange={event => setEmail(event.target.value) } placeholder="you@example.com" required/></label><label>Password<input type="password" value={password } onChange={event => setPassword(event.target.value) } placeholder="At least 8 characters" required minLength={8 }/></label>{authMessage && <div className="auth-message">{authMessage }</div> }<button className="checkout-button auth-submit" disabled={authLoading }>{authLoading ? 'Please wait' : authMode === 'signup' ? 'Create account' : 'Sign in' } <ArrowRight size={15 }/></button></form> }{verify && <button className="checkout-button auth-submit" onClick={() => { setVerify(false); setAuthMode('signin')  } }>Back to sign in <ArrowRight size={15 }/></button> }<div className="auth-switch">{authMode === 'signup' ? 'Already have an account?' : 'New to Pickle Me Court?' } <button onClick={() => { setAuthMode(authMode === 'signup' ? 'signin' : 'signup'); setAuthMessage(''); setVerify(false)  } }>{authMode === 'signup' ? 'Sign in' : 'Create an account' }</button></div><div className="modal-verified"><ShieldCheck size={14 }/> Verified email required before first booking.</div></div></div> }
+    {authModal && <AuthDialog mode={authMode} initialMessage={authMessage} apiHeaders={apiHeaders} onModeChange={mode => { setAuthMode(mode); setAuthMessage('') }} onClose={() => setAuthModal(false)} onToast={setToast}/>}
     {toast && <div className="toast"><CheckCircle2 size={17 }/><span>{toast }</span><button aria-label="Dismiss" onClick={() => setToast('') }><X size={15 }/></button></div> }
   </div>
  }
+
+function AuthDialog({ mode, initialMessage, apiHeaders, onModeChange, onClose, onToast }) {
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [name, setName] = useState('')
+  const [verify, setVerify] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [message, setMessage] = useState(initialMessage)
+
+  useEffect(() => setMessage(initialMessage), [initialMessage])
+
+  async function authenticate(event) {
+    event.preventDefault()
+    if (!supabase) {
+      setMessage('Account sign-in is unavailable because this deployment is missing its public Supabase configuration. Contact the site administrator.')
+      return
+    }
+    setLoading(true)
+    setMessage('')
+    try {
+      if (mode === 'signup') {
+        const { data, error } = await supabase.auth.signUp({ email, password, options: { data: { full_name: name }, emailRedirectTo: window.location.origin } })
+        if (error) throw error
+        if (data.session) {
+          const headers = await apiHeaders(true)
+          await fetch('/api/profile', { method: 'PATCH', headers, body: JSON.stringify({ fullName: name }) })
+          onClose()
+          onToast('Welcome to Pickle Me Court. You can make a booking now.')
+        } else {
+          setMessage('Check your email to verify your account before booking.')
+          setVerify(true)
+        }
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({ email, password })
+        if (error) throw error
+        onClose()
+        onToast('Welcome back. Lets find your court.')
+      }
+    } catch (error) {
+      setMessage(error.message || 'Something went wrong. Please try again.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  return <div className="modal-overlay" onMouseDown={event => { if (event.target === event.currentTarget) onClose() }}>
+    <div className="auth-modal">
+      <button className="modal-close" aria-label="Close" onClick={onClose}><X size={17}/></button>
+      <div className="modal-brand"><BrandMark/><BrandName/></div>
+      <div className="eyebrow muted-eyebrow">YOUR NEXT GAME STARTS HERE</div>
+      <h2>{verify ? 'Check your inbox.' : mode === 'signup' ? 'Create your account.' : 'Welcome back.'}</h2>
+      <p>{verify ? `We sent a verification link to ${email}. Verify your email before booking.` : mode === 'signup' ? 'Sign up to reserve your court and keep all your bookings in one place.' : 'Sign in to reserve your court and manage your bookings.'}</p>
+      {!verify && <form onSubmit={authenticate}>
+        {mode === 'signup' && <label>Full name<input value={name} onChange={event => setName(event.target.value)} placeholder="Your name" required minLength={2}/></label>}
+        <label>Email address<input type="email" value={email} onChange={event => setEmail(event.target.value)} placeholder="you@example.com" required/></label>
+        <label>Password<input type="password" value={password} onChange={event => setPassword(event.target.value)} placeholder="At least 8 characters" required minLength={8}/></label>
+        {message && <div className="auth-message">{message}</div>}
+        <button className="checkout-button auth-submit" disabled={loading}>{loading ? 'Please wait' : mode === 'signup' ? 'Create account' : 'Sign in'} <ArrowRight size={15}/></button>
+      </form>}
+      {verify && <button className="checkout-button auth-submit" onClick={() => { setVerify(false); onModeChange('signin') }}>Back to sign in <ArrowRight size={15}/></button>}
+      <div className="auth-switch">{mode === 'signup' ? 'Already have an account?' : 'New to Pickle Me Court?'} <button onClick={() => { onModeChange(mode === 'signup' ? 'signin' : 'signup'); setMessage(''); setVerify(false) }}>{mode === 'signup' ? 'Sign in' : 'Create an account'}</button></div>
+      <div className="modal-verified"><ShieldCheck size={14}/> Verified email required before first booking.</div>
+    </div>
+  </div>
+}
+
+function DebouncedInput({ initialValue = '', delay = 250, onDebouncedChange, onValueChange, ...inputProps }) {
+  const [value, setValue] = useState(initialValue)
+  const callback = useRef(onDebouncedChange)
+  callback.current = onDebouncedChange
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => callback.current(value), delay)
+    return () => window.clearTimeout(timer)
+  }, [value, delay])
+
+  return <input {...inputProps} value={value} onChange={event => {
+    const nextValue = event.target.value
+    setValue(nextValue)
+    onValueChange?.(nextValue)
+  }}/>
+}
 
 function BookingGrid({ date, dateIndex, setDateIndex, courts, venueName, hours, timezone, availabilityBookings, availabilityMaintenance, availabilityError, updatedAt, onCourtOperation, selectedCourt, setSelectedCourt, selectedSlots, setSelectedSlots, toggleSlot, isReserved, duration, setDuration, selectedTotal, processing, onReserve, setToast, setPanel, favorite, onFavorite, onShare, activeTab, setActiveTab, reservations, userId, availabilityAction, availabilityCourt, closeAvailabilityAction, getHeaders, refreshAvailability, rateRules = [], priceOverrides = []  }) {
   const selectedCount = selectedSlots.length
   const selectedPrice = (slot, slotDate = scheduleDate) => hourlyPrice(slot.courtId, slotDate, slot.time, courts.find(court => court.id === slot.courtId), rateRules, priceOverrides, timezone)
   const adminMode = userId === 'ADMIN'
-  const [adminDialog,setAdminDialog]=useState(null),[adminQuery,setAdminQuery]=useState(''),[adminPlayers,setAdminPlayers]=useState([]),[adminSaving,setAdminSaving]=useState(false),[moveStep,setMoveStep]=useState('idle'),[selectedBookings,setSelectedBookings]=useState([]),[selectedMoveSlots,setSelectedMoveSlots]=useState([])
+  const [adminDialog,setAdminDialog]=useState(null),[adminPlayers,setAdminPlayers]=useState([]),[adminSaving,setAdminSaving]=useState(false),[moveStep,setMoveStep]=useState('idle'),[selectedBookings,setSelectedBookings]=useState([]),[selectedMoveSlots,setSelectedMoveSlots]=useState([])
+  const adminSearchTimer=useRef(null),adminSearchRequest=useRef(0)
+  useEffect(()=>()=>{window.clearTimeout(adminSearchTimer.current);adminSearchRequest.current+=1},[])
   const selectingBookings=moveStep!=='idle'
   function clearMoveSelection(){setSelectedBookings([]);setSelectedMoveSlots([])}
   function handleMoveSelection(activeBooking,activeBlock,slot){
@@ -632,7 +697,19 @@ function BookingGrid({ date, dateIndex, setDateIndex, courts, venueName, hours, 
     if(overlaps){setToast('These destinations overlap on the same court.');return}
     setSelectedMoveSlots(current=>[...current,destination])
   }
-  async function searchAdminPlayers(value){setAdminQuery(value);if(value.trim().length<2){setAdminPlayers([]);return }try{const r=await fetch(`/api/admin/players?search=${encodeURIComponent(value.trim()) }`,{headers:await getHeaders() });const b=await responseJson(r);if(!r.ok)throw new Error(b.error);setAdminPlayers(b) }catch(error){setToast(error.message) } }
+  function searchAdminPlayers(value){
+    const search=value.trim(),request=++adminSearchRequest.current
+    window.clearTimeout(adminSearchTimer.current)
+    if(search.length<2){setAdminPlayers([]);return}
+    adminSearchTimer.current=window.setTimeout(async()=>{
+      try{
+        const response=await fetch(`/api/admin/players?search=${encodeURIComponent(search)}`,{headers:await getHeaders()})
+        const body=await responseJson(response)
+        if(!response.ok)throw new Error(body.error||'Player search failed.')
+        if(request===adminSearchRequest.current)setAdminPlayers(body)
+      }catch(error){if(request===adminSearchRequest.current)setToast(error.message||'Player search failed.')}
+    },250)
+  }
   async function uploadPaymentReceipt(file){if(!file||!file.size)throw new Error('Choose the bank transfer receipt photo.');if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>5*1024*1024)throw new Error('Use a JPG, PNG, or WebP receipt photo under 5 MB.');const session=(await supabase?.auth.getSession())?.data?.session;if(!session)throw new Error('Sign in again before uploading the receipt.');const extension=file.type.split('/')[1],path=session.user.id+'/'+crypto.randomUUID()+'.'+extension,{error }=await supabase.storage.from('payment-receipts').upload(path,file,{contentType:file.type,upsert:false });if(error)throw new Error(error.message);return path }
   async function saveAdminAction(event) {
     event.preventDefault()
@@ -781,7 +858,7 @@ function BookingGrid({ date, dateIndex, setDateIndex, courts, venueName, hours, 
           }) }</div></React.Fragment>
         }) }</div></div> : <div className="availability-empty">{availabilityError ? 'Could not load courts. The schedule will retry automatically.' : hours?.closed ? 'The venue is closed on this date.' : 'Loading courts and operating hours from the database' }</div> }
         {availabilityAction&&<AvailabilityActionModal action={availabilityAction } courtId={availabilityCourt } courts={courts } date={date } getHeaders={getHeaders } onClose={closeAvailabilityAction } onSaved={refreshAvailability } setToast={setToast }/> }
-        {adminMode&&adminDialog&&<AdminCalendarDialog dialog={adminDialog } date={date } duration={duration } courts={courts } selectedTotal={selectedTotal } players={adminPlayers } searchPlayers={searchAdminPlayers } saving={adminSaving } getHeaders={getHeaders } timezone={timezone } availabilityBookings={availabilityBookings } availabilityMaintenance={availabilityMaintenance } onClose={()=>setAdminDialog(null) } onSubmit={saveAdminAction } setDialog={setAdminDialog }/> }
+        {adminMode&&adminDialog&&<AdminCalendarDialog dialog={adminDialog } date={date } duration={duration } courts={courts } selectedTotal={selectedTotal } players={adminPlayers } searchPlayers={searchAdminPlayers } saving={adminSaving } getHeaders={getHeaders } timezone={timezone } availabilityBookings={availabilityBookings } availabilityMaintenance={availabilityMaintenance } onClose={()=>{window.clearTimeout(adminSearchTimer.current);adminSearchRequest.current+=1;setAdminDialog(null)}} onSubmit={saveAdminAction } setDialog={setAdminDialog }/> }
         <div className="multi-selection-summary admin-selection-summary">
           <div className="admin-selection-copy">
             <span>{selectingBookings?`${selectedBookings.length } booking${selectedBookings.length===1?'':'s' } selected · ${selectedMoveSlots.length }/${selectedBookings.length } destinations`:selectedCount?`${selectedCount } slot${selectedCount===1?'':'s' } selected`:'No court slots selected' }</span>
@@ -951,9 +1028,28 @@ function DashboardView({data,navigate}) {
 }
 function BookingsAdmin({data,date,setDate,filter,setFilter,courtFilter,setCourtFilter,range,setRange,setToast,adminFetch,editing,setEditing,form,setForm,query,setQuery,players,setPlayers}) {
   const [now,setNow]=useState(()=>new Date())
-  useEffect(()=>{const timer=window.setInterval(()=>setNow(new Date()),1000);return()=>window.clearInterval(timer)},[])
+  const playerSearchRequest=useRef(0)
+  useEffect(()=>{
+    let interval
+    const timer=window.setTimeout(()=>{
+      setNow(new Date())
+      interval=window.setInterval(()=>setNow(new Date()),60_000)
+    },60_000-Date.now()%60_000)
+    return()=>{window.clearTimeout(timer);window.clearInterval(interval)}
+  },[])
+  async function searchBookingPlayers(value) {
+    const request=++playerSearchRequest.current
+    const search=value.trim()
+    if(search.length<2){setPlayers([]);return}
+    try {
+      const result=await adminFetch(`/api/admin/players?search=${encodeURIComponent(search)}`)
+      if(request===playerSearchRequest.current)setPlayers(result)
+    } catch(error) {
+      if(request===playerSearchRequest.current)setToast(error.message||'Player search failed.')
+    }
+  }
   const today=now.toLocaleDateString('en-CA',{timeZone:'Asia/Manila'})
-  const liveClock=new Intl.DateTimeFormat('en-PH',{timeZone:'Asia/Manila',weekday:'short',month:'short',day:'numeric',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:true}).format(now)
+  const liveClock=new Intl.DateTimeFormat('en-PH',{timeZone:'Asia/Manila',weekday:'short',month:'short',day:'numeric',year:'numeric',hour:'2-digit',minute:'2-digit',hour12:true}).format(now)
   const isPast=day=>day<today
   const openForm=(booking=null)=>{
     setEditing(booking||'new')
@@ -1008,7 +1104,7 @@ function BookingsAdmin({data,date,setDate,filter,setFilter,courtFilter,setCourtF
       <select value={range} onChange={event=>setRange(event.target.value)}><option value="month">Month view</option><option value="week">Week view</option><option value="day">Day view</option></select>
       <select value={filter} onChange={event=>setFilter(event.target.value)}><option>ALL</option>{['HOLD','CONFIRMED','CANCELLED'].map(status=><option key={status}>{status}</option>)}</select>
       <select value={courtFilter} onChange={event=>setCourtFilter(event.target.value)}><option value="ALL">All courts</option>{data.courts.map(court=><option key={court.id} value={court.id}>{court.name}</option>)}</select>
-      <input placeholder="Search player, court, date" value={query} onChange={event=>setQuery(event.target.value)}/>
+      <DebouncedInput initialValue={query} placeholder="Search player, court, date" onDebouncedChange={setQuery}/>
       <button className="small-action" onClick={()=>openForm()}>Add booking</button>
     </div>
     {editing&&<form className="admin-edit-form" onSubmit={save}>
@@ -1016,7 +1112,7 @@ function BookingsAdmin({data,date,setDate,filter,setFilter,courtFilter,setCourtF
       {editing!=='new'&&<select value={form.action||'RESCHEDULE'} onChange={event=>setForm({...form,action:event.target.value})}><option value="RESCHEDULE">Reschedule</option><option value="CANCEL">Cancel booking</option></select>}
       {(editing==='new'||form.action!=='CANCEL')&&<>
         <label>Player name
-          <input value={query} placeholder="Type at least 2 letters" onChange={async event=>{setQuery(event.target.value);if(event.target.value.length>=2)try{const result=await adminFetch(`/api/admin/players?search=${encodeURIComponent(event.target.value)}`);setPlayers(result)}catch{}}}/>
+          <DebouncedInput placeholder="Type at least 2 letters" onValueChange={()=>{playerSearchRequest.current+=1}} onDebouncedChange={searchBookingPlayers}/>
           <select value={form.playerId} onChange={event=>setForm({...form,playerId:event.target.value})} required><option value="">Choose player</option>{players.map(player=><option key={player.id} value={player.id}>{player.full_name}</option>)}</select>
         </label>
         <label>Court<select value={form.courtId} onChange={event=>setForm({...form,courtId:event.target.value})}>{data.courts.filter(court=>court.active).map(court=><option key={court.id} value={court.id}>{court.name}</option>)}</select></label>
