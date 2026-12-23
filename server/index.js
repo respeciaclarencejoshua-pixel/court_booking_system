@@ -4,7 +4,9 @@ import { z } from 'zod'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { admin, requireAdmin, requireStaff, requireUser } from './lib/supabase.js'
 import { sendConfirmedBookingEmails } from './lib/booking-email.js'
-import { withBookingOwnerGroups } from '../src/lib/booking-calendar.js'
+import { summarizeCustomerBookings } from './lib/customer-metrics.js'
+import { businessDateForCalendarSlot, withBookingOwnerGroups } from '../src/lib/booking-calendar.js'
+import { isWithinOperatingHours, normalizeWeeklyOperatingHours } from '../src/lib/operating-hours.js'
 
 const app = express()
 const port = Number(process.env.API_PORT || 3001)
@@ -50,7 +52,7 @@ const manualPaymentSchema = z.object({ bookingIds: z.array(z.string().uuid()).mi
 const refundSchema = z.object({ paymentId: z.string().uuid(), amount: z.number().positive(), reference: z.string().min(2).max(255), staffNote: z.string().min(3).max(2000) })
 const maintenanceSchema = z.object({ courtId: z.string().uuid().nullable(), startsAt: z.string().datetime({ offset: true }), endsAt: z.string().datetime({ offset: true }), reason: z.string().min(2).max(500) }).refine(value => new Date(value.endsAt) > new Date(value.startsAt), { message: 'End time must be after start time.' })
 const priceOverrideSchema = z.object({ courtId: z.string().uuid(), startsAt: z.string().datetime({ offset: true }), endsAt: z.string().datetime({ offset: true }), pricePerHour: z.number().nonnegative(), reason: z.string().min(2).max(500) }).refine(value => new Date(value.endsAt) > new Date(value.startsAt), { message: 'End time must be after start time.' })
-const exceptionSchema = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), closed: z.boolean(), openTime: z.string().regex(/^\d{2}:\d{2}$/).nullable(), closeTime: z.string().regex(/^\d{2}:\d{2}$/).nullable(), note: z.string().max(500).default('') }).refine(value => value.closed || (value.openTime && value.closeTime && value.closeTime > value.openTime), { message: 'Set valid opening and closing times, or mark the venue closed.' })
+const exceptionSchema = z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), closed: z.boolean(), openTime: z.string().regex(/^\d{2}:\d{2}$/).nullable(), closeTime: z.string().regex(/^\d{2}:\d{2}$/).nullable(), note: z.string().max(500).default('') }).refine(value => value.closed || (value.openTime && value.closeTime && value.closeTime !== value.openTime), { message: 'Set different opening and closing times, or mark the venue closed.' })
 
 function zonedTimeToUtc(date, time, timeZone) {
   const target = Date.parse(`${date}T${time}Z`)
@@ -58,6 +60,29 @@ function zonedTimeToUtc(date, time, timeZone) {
   const local = Object.fromEntries(parts.filter(part => part.type !== 'literal').map(part => [part.type, Number(part.value)]))
   const represented = Date.UTC(local.year, local.month - 1, local.day, local.hour, local.minute, local.second)
   return new Date(target - (represented - target))
+}
+
+function dateKeyInTimeZone(date, timeZone) {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date)
+  const values = Object.fromEntries(parts.filter(part => part.type !== 'literal').map(part => [part.type, part.value]))
+  return `${values.year}-${values.month}-${values.day}`
+}
+
+function shiftDateKey(dateKey, days) {
+  const date = new Date(`${dateKey}T12:00:00Z`)
+  date.setUTCDate(date.getUTCDate() + days)
+  return date.toISOString().slice(0, 10)
+}
+
+async function getOperatingHoursForDate(date) {
+  const weekday = new Date(`${date}T12:00:00Z`).getUTCDay()
+  const [weeklyResult, exceptionResult] = await Promise.all([
+    admin.from('operating_hours').select('open_time,close_time,closed').eq('weekday', weekday).maybeSingle(),
+    admin.from('operating_hour_exceptions').select('open_time,close_time,closed').eq('exception_date', date).maybeSingle(),
+  ])
+  const failed = [weeklyResult, exceptionResult].find(result => result.error)
+  if (failed) return { hours: null, error: failed.error }
+  return { hours: exceptionResult.data || normalizeWeeklyOperatingHours(weeklyResult.data), error: null }
 }
 
 app.get('/api/health', (_req, res) => res.json({ status: 'ok', configured: Boolean(admin) }))
@@ -106,7 +131,7 @@ app.get('/api/availability', async (req, res) => {
   const now = Date.now()
   const bookings = withBookingOwnerGroups((bookingsResult.data || []).filter(row => row.status === 'CONFIRMED' || !row.hold_expires_at || new Date(row.hold_expires_at).getTime() > now))
   res.set('Cache-Control', 'no-store')
-  res.json({ venueName: settings?.venue_name || 'Pickle Me Court', courts: courtsResult.data || [], hours: exceptionResult.data || hoursResult.data || null, nextHours: nextExceptionResult.data || nextHoursResult.data || null, timezone: timeZone, bookings, maintenance: maintenanceResult.data || [], priceOverrides: pricesResult.data || [], rateRules: rateRulesResult.data || [], updatedAt: new Date(now).toISOString() })
+  res.json({ venueName: settings?.venue_name || 'Pickle Me Court', courts: courtsResult.data || [], hours: exceptionResult.data || normalizeWeeklyOperatingHours(hoursResult.data), nextHours: nextExceptionResult.data || normalizeWeeklyOperatingHours(nextHoursResult.data), timezone: timeZone, bookings, maintenance: maintenanceResult.data || [], priceOverrides: pricesResult.data || [], rateRules: rateRulesResult.data || [], updatedAt: new Date(now).toISOString() })
 })
 
 app.use('/api/profile', requireUser)
@@ -138,6 +163,11 @@ app.get('/api/bookings/mine', async (req, res) => {
 app.post('/api/bookings/holds', async (req, res) => {
   const parsed = batchHoldSchema.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0].message })
+  const { hours, error: hoursError } = await getOperatingHoursForDate(parsed.data.date)
+  if (hoursError) return fail(res, hoursError, 503)
+  if (parsed.data.slots.some(slot => !isWithinOperatingHours(slot.date || parsed.data.date, parsed.data.date, slot.startTime, parsed.data.durationHours, hours))) {
+    return res.status(400).json({ error: 'Bookings are available from 6:00 AM through 1:00 AM only.' })
+  }
   const { data: profile, error: profileError } = await admin.from('profiles').select('phone_verified_at').eq('id', req.user.id).single()
   if (profileError) return fail(res, profileError)
   if (!req.user.email_confirmed_at && !profile.phone_verified_at) return res.status(403).json({ error: 'Verify your email or phone number before booking.' })
@@ -148,6 +178,12 @@ app.post('/api/bookings/holds', async (req, res) => {
 app.post('/api/bookings/hold', async (req, res) => {
   const parsed = holdSchema.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ error: parsed.error.issues[0].message })
+  const businessDate = parsed.data.startTime < '06:00' ? shiftDateKey(parsed.data.date, -1) : parsed.data.date
+  const { hours, error: hoursError } = await getOperatingHoursForDate(businessDate)
+  if (hoursError) return fail(res, hoursError, 503)
+  if (!isWithinOperatingHours(parsed.data.date, businessDate, parsed.data.startTime, parsed.data.durationHours, hours)) {
+    return res.status(400).json({ error: 'Bookings are available from 6:00 AM through 1:00 AM only.' })
+  }
   const { data: profile, error: profileError } = await admin.from('profiles').select('phone_verified_at').eq('id', req.user.id).single()
   if (profileError) return fail(res, profileError)
   if (!req.user.email_confirmed_at && !profile.phone_verified_at) return res.status(403).json({ error: 'Verify your email or phone number before booking.' })
@@ -168,7 +204,7 @@ app.post('/api/booking-requests', requireUser, async (req, res) => {
 })
 
 app.get('/api/booking-requests/mine', requireUser, async (req, res) => {
-  const { data, error } = await admin.from('booking_requests').select('*,bookings(booking_date,start_time,status)').eq('player_id', req.user.id).order('created_at', { ascending: false })
+  const { data, error } = await admin.from('booking_requests').select('*,bookings!booking_requests_booking_id_fkey(booking_date,start_time,status)').eq('player_id', req.user.id).order('created_at', { ascending: false })
   if (error) return fail(res, error)
   res.json(data)
 })
@@ -332,7 +368,7 @@ app.get('/api/staff/payments', requireUser, requireStaff, async (_req, res) => {
 })
 
 app.get('/api/staff/requests', requireUser, requireStaff, async (_req, res) => {
-  const { data, error } = await admin.from('booking_requests').select('*,bookings(*),profiles(full_name)').order('created_at', { ascending: false })
+  const { data, error } = await admin.from('booking_requests').select('*,bookings!booking_requests_booking_id_fkey(*),profiles!booking_requests_player_id_fkey(full_name)').order('created_at', { ascending: false })
   if (error) return fail(res, error)
   res.json(data)
 })
@@ -388,8 +424,10 @@ app.get('/api/admin/dashboard', requireUser, requireAdmin, async (req, res) => {
   if (failed) return fail(res, failed.error)
   const bookings = bookingsResult.data || [], now = Date.now()
   const active = bookings.filter(item => item.status === 'CONFIRMED' || (item.status === 'HOLD' && item.hold_expires_at && new Date(item.hold_expires_at).getTime() > now))
-  const hours = exceptionResult.data || hoursResult.data
-  const openHours = hours && !hours.closed ? (Number(hours.close_time.slice(0,2)) - Number(hours.open_time.slice(0,2))) : 0
+  const hours = exceptionResult.data || normalizeWeeklyOperatingHours(hoursResult.data)
+  const opensAt=hours?.open_time?Number(hours.open_time.slice(0,2))+Number(hours.open_time.slice(3,5))/60:0
+  const closesAt=hours?.close_time?Number(hours.close_time.slice(0,2))+Number(hours.close_time.slice(3,5))/60:0
+  const openHours=hours&&!hours.closed?Math.max(0,closesAt<=opensAt?closesAt+24-opensAt:closesAt-opensAt):0
   const bookedHours = active.reduce((sum,item) => sum + Number(item.duration_hours),0)
   const conflicts = active.filter((item,index) => active.slice(index+1).some(other => other.court_id === item.court_id && item.start_time < `${String(Number(other.start_time.slice(0,2))+Number(other.duration_hours)).padStart(2,'0')}:00` && other.start_time < `${String(Number(item.start_time.slice(0,2))+Number(item.duration_hours)).padStart(2,'0')}:00`))
   const expiringHolds = active.filter(item => item.status === 'HOLD' && new Date(item.hold_expires_at).getTime() <= now + 5 * 60_000)
@@ -403,7 +441,7 @@ app.get('/api/admin/bookings', requireUser, requireAdmin, async (req,res) => {
   const from = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).safeParse(req.query.from)
   const to = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).safeParse(req.query.to)
   if (!from.success || !to.success || from.data > to.data) return res.status(400).json({error:'Choose a valid booking date range.'})
-  let query = admin.from('bookings').select('*,profiles!bookings_player_id_fkey(full_name),courts(name),payments(id,amount,status,provider,receipt_reference,created_at)').gte('booking_date',from.data).lte('booking_date',to.data).neq('status','CANCELLED').order('booking_date').order('start_time')
+  let query = admin.from('bookings').select('*,profiles!bookings_player_id_fkey(full_name),courts(name),payments(id,amount,status,provider,receipt_reference,created_at)').gte('booking_date',from.data).lte('booking_date',shiftDateKey(to.data,1)).neq('status','CANCELLED').order('booking_date').order('start_time')
   if (req.query.status && req.query.status !== 'ALL') query = query.eq('status',req.query.status)
   if (req.query.courtId) query = query.eq('court_id',req.query.courtId)
   const {data,error}=await query.limit(1000)
@@ -435,6 +473,12 @@ app.post('/api/admin/bookings', requireUser, requireAdmin, asyncRoute(async (req
   if(!parsed.success) return res.status(400).json({error:parsed.error.issues[0].message})
   const value=parsed.data
   if(['CREATE','HOLD'].includes(value.action)&&!value.playerId&&!value.guestName) return res.status(400).json({error:'Choose a registered player or enter a walk-in name.'})
+  if(['CREATE','HOLD','RESCHEDULE'].includes(value.action)&&value.date&&value.startTime&&value.durationHours) {
+    const businessDate=value.startTime<'06:00'?shiftDateKey(value.date,-1):value.date
+    const {hours,error:hoursError}=await getOperatingHoursForDate(businessDate)
+    if(hoursError)return fail(res,hoursError,503)
+    if(!isWithinOperatingHours(value.date,businessDate,value.startTime,value.durationHours,hours))return res.status(400).json({error:'Bookings are available from 6:00 AM through 1:00 AM only.'})
+  }
   const createWalkIn=value.action==='CREATE'&&!value.playerId
   let result
   try { result=createWalkIn?await admin.rpc('admin_create_booking_with_contact',{p_actor_id:req.user.id,p_player_id:null,p_guest_name:value.guestName||null,p_guest_phone:value.guestPhone||null,p_guest_email:value.guestEmail||null,p_court_id:value.courtId||null,p_booking_date:value.date||null,p_start_time:value.startTime||null,p_duration_hours:value.durationHours||null,p_reason:value.reason}):await admin.rpc('admin_manage_booking',{p_actor_id:req.user.id,p_action:value.action,p_booking_id:value.bookingId||null,p_player_id:value.playerId||null,p_guest_name:value.guestName||null,p_court_id:value.courtId||null,p_booking_date:value.date||null,p_start_time:value.startTime||null,p_duration_hours:value.durationHours||null,p_reason:value.reason,p_acknowledge_paid_change:value.acknowledgePaidChange}) } catch(error) { console.error('Admin booking RPC failed:',error); return fail(res,error,409) }
@@ -452,9 +496,9 @@ app.get('/api/admin/hours', requireUser, requireAdmin, async (_req,res) => {
 })
 app.patch('/api/admin/hours/:weekday', requireUser, requireAdmin, async (req,res) => {
   const weekday=Number(req.params.weekday)
-  const parsed=z.object({openTime:z.string().regex(/^\d{2}:\d{2}$/),closeTime:z.string().regex(/^\d{2}:\d{2}$/),closed:z.boolean()}).refine(row=>row.closed||row.closeTime>row.openTime).safeParse(req.body)
+  const parsed=z.object({openTime:z.string().regex(/^\d{2}:\d{2}$/),closeTime:z.string().regex(/^\d{2}:\d{2}$/),closed:z.boolean()}).refine(row=>row.closed||row.closeTime!==row.openTime,{message:'Opening and closing times must differ; an earlier closing time means the following day.'}).safeParse(req.body)
   if(!Number.isInteger(weekday)||weekday<0||weekday>6) return res.status(400).json({error:'Invalid weekday.'})
-  if(!parsed.success) return res.status(400).json({error:parsed.error.issues[0]?.message||'Set valid opening hours.'})
+  if(!parsed.success) return res.status(400).json({error:parsed.error.issues[0]?.message||'Set different opening and closing hours; closing earlier than opening means next day.'})
   const {data,error}=await admin.from('operating_hours').update({open_time:parsed.data.openTime,close_time:parsed.data.closeTime,closed:parsed.data.closed}).eq('weekday',weekday).select().single()
   if(error) return fail(res,error)
   await admin.from('audit_log').insert({actor_id:req.user.id,action:'OPERATING_HOURS_UPDATED',entity_type:'operating_hours',entity_id:String(weekday),metadata:data})
@@ -582,16 +626,98 @@ app.get('/api/admin/reports', requireUser, requireAdmin, async (req,res) => {
   const result={from:from.data,to:to.data,bookingCount:bookings.filter(b=>b.status==='CONFIRMED').length,cancellationCount:bookings.filter(b=>b.status==='CANCELLED').length,bookedRevenue,confirmedRevenue,reconciliationDifference:bookedRevenue-confirmedRevenue,occupancyHours:courtRows.reduce((s,c)=>s+c.bookedHours,0),utilization:capacity?Math.min(1,courtRows.reduce((s,c)=>s+c.bookedHours,0)/capacity):0,cancellationRate:bookings.length?bookings.filter(b=>b.status==='CANCELLED').length/bookings.length:0,courts:courtRows,paymentMethods,statusTotals:{confirmed:bookings.filter(b=>b.status==='CONFIRMED').length,cancelled:bookings.filter(b=>b.status==='CANCELLED').length,holds:bookings.filter(b=>b.status==='HOLD').length},bookings,payments}
   res.json(result)
 })
+app.get('/api/admin/customers/summary', requireUser, requireAdmin, async (_req,res)=>{
+  const {data:settings,error:settingsError}=await admin.from('venue_settings').select('timezone').eq('id',1).maybeSingle()
+  if(settingsError)return fail(res,settingsError)
+  const timezone=settings?.timezone||'Asia/Manila'
+  const today=dateKeyInTimeZone(new Date(),timezone)
+  const activeSince=shiftDateKey(today,-29)
+  const [customersResult,bookingsResult,confirmedBookingsResult,pendingPaymentsResult,reviewPaymentsResult,pendingRequestsResult]=await Promise.all([
+    admin.from('profiles').select('id',{count:'exact',head:true}).eq('role','PLAYER'),
+    admin.from('bookings').select('id',{count:'exact',head:true}),
+    admin.from('bookings').select('id',{count:'exact',head:true}).eq('status','CONFIRMED'),
+    admin.from('payments').select('id',{count:'exact',head:true}).eq('status','PENDING'),
+    admin.from('payments').select('id',{count:'exact',head:true}).eq('status','REVIEW_REQUIRED'),
+    admin.from('booking_requests').select('id',{count:'exact',head:true}).eq('status','PENDING'),
+  ])
+  const failed=[customersResult,bookingsResult,confirmedBookingsResult,pendingPaymentsResult,reviewPaymentsResult,pendingRequestsResult].find(result=>result.error)
+  if(failed)return fail(res,failed.error)
+
+  const activePlayers=new Set()
+  for(let offset=0;;offset+=1000){
+    const {data,error}=await admin.from('bookings').select('player_id').eq('status','CONFIRMED').gte('booking_date',activeSince).lte('booking_date',today).not('player_id','is',null).order('id').range(offset,offset+999)
+    if(error)return fail(res,error)
+    for(const row of data||[])activePlayers.add(row.player_id)
+    if((data||[]).length<1000)break
+  }
+
+  let confirmedPaymentCount=0,collectedAmount=0
+  for(let offset=0;;offset+=1000){
+    const {data,error}=await admin.from('payments').select('amount').eq('status','CONFIRMED').order('id').range(offset,offset+999)
+    if(error)return fail(res,error)
+    for(const payment of data||[]){confirmedPaymentCount+=1;collectedAmount+=Number(payment.amount)||0}
+    if((data||[]).length<1000)break
+  }
+
+  res.json({
+    registeredCustomers:customersResult.count||0,
+    activeCustomers:activePlayers.size,
+    activeSince,
+    today,
+    totalBookings:bookingsResult.count||0,
+    confirmedBookings:confirmedBookingsResult.count||0,
+    confirmedPayments:confirmedPaymentCount,
+    collectedAmount,
+    pendingPayments:pendingPaymentsResult.count||0,
+    paymentsToReview:reviewPaymentsResult.count||0,
+    pendingRequests:pendingRequestsResult.count||0,
+    activityWindowDays:30,
+    updatedAt:new Date().toISOString(),
+  })
+})
 app.get('/api/admin/customers', requireUser, requireAdmin, async (req,res)=>{
-  const term=String(req.query.search||'').trim();if(term.length<2)return res.json([])
-  const safe=term.replace(/[%,()]/g,'');const {data,error}=await admin.from('profiles').select('id,full_name,created_at').eq('role','PLAYER').ilike('full_name',`%${safe}%`).order('full_name').limit(30)
-  if(error)return fail(res,error);res.json(data||[])
+  const term=String(req.query.search||'').trim()
+  const parsedPage=z.coerce.number().int().min(1).max(10000).safeParse(req.query.page||1)
+  if(!parsedPage.success)return res.status(400).json({error:'Choose a valid customer page.'})
+  const page=parsedPage.data,pageSize=25,from=(page-1)*pageSize
+  if(term&&term.length<2)return res.json({customers:[],total:0,page,pageSize})
+  const {data:settings,error:settingsError}=await admin.from('venue_settings').select('timezone').eq('id',1).maybeSingle()
+  if(settingsError)return fail(res,settingsError)
+  const timezone=settings?.timezone||'Asia/Manila'
+  const today=dateKeyInTimeZone(new Date(),timezone),activeSince=shiftDateKey(today,-29)
+  let profileQuery=admin.from('profiles').select('id,full_name,created_at',{count:'exact'}).eq('role','PLAYER').order('created_at',{ascending:false}).order('id',{ascending:false}).range(from,from+pageSize-1)
+  if(term){
+    const safe=term.replace(/[%,()_]/g,'')
+    if(!safe)return res.json({customers:[],total:0,page,pageSize})
+    profileQuery=profileQuery.ilike('full_name',`%${safe}%`)
+  }
+  const {data:profiles,count,error:profilesError}=await profileQuery
+  if(profilesError)return fail(res,profilesError)
+  const playerIds=(profiles||[]).map(profile=>profile.id)
+  const bookingRows=[]
+  if(playerIds.length){
+    for(let offset=0;;offset+=1000){
+      const {data,error}=await admin.from('bookings').select('id,player_id,booking_date,status,payments(amount,status)').in('player_id',playerIds).order('id').range(offset,offset+999)
+      if(error)return fail(res,error)
+      bookingRows.push(...(data||[]))
+      if((data||[]).length<1000)break
+    }
+  }
+  const metrics=summarizeCustomerBookings(bookingRows)
+  const customers=(profiles||[]).map(profile=>{
+    const customerMetrics=metrics.get(profile.id)||{
+      totalBookings:0,confirmedBookings:0,cancelledBookings:0,confirmedPayments:0,
+      pendingPayments:0,paymentsToReview:0,paidAmount:0,lastBookingDate:null,lastConfirmedBookingDate:null,
+    }
+    return {...profile,...customerMetrics,recentlyActive:Boolean(customerMetrics.lastConfirmedBookingDate&&customerMetrics.lastConfirmedBookingDate>=activeSince&&customerMetrics.lastConfirmedBookingDate<=today)}
+  })
+  res.json({customers,total:count||0,page,pageSize,activeSince,today})
 })
 app.get('/api/admin/customers/:id', requireUser, requireAdmin, async (req,res)=>{
   const [profileResult,bookingsResult,requestsResult,notesResult]=await Promise.all([
     admin.from('profiles').select('id,full_name,created_at').eq('id',req.params.id).single(),
     admin.from('bookings').select('id,booking_date,start_time,duration_hours,total_price,status,payment_status,courts(name),payments(id,amount,status,provider,receipt_reference)').eq('player_id',req.params.id).order('booking_date',{ascending:false}).limit(200),
-    admin.from('booking_requests').select('id,type,status,message,staff_note,created_at,bookings(booking_date,start_time,courts(name))').eq('player_id',req.params.id).order('created_at',{ascending:false}).limit(100),
+    admin.from('booking_requests').select('id,type,status,message,staff_note,created_at,bookings!booking_requests_booking_id_fkey(booking_date,start_time,courts(name))').eq('player_id',req.params.id).order('created_at',{ascending:false}).limit(100),
     admin.from('customer_staff_notes').select('id,note,created_at,profiles:staff_id(full_name)').eq('player_id',req.params.id).order('created_at',{ascending:false}).limit(100)
   ])
   const failed=[profileResult,bookingsResult,requestsResult,notesResult].find(x=>x.error);if(failed)return fail(res,failed.error)

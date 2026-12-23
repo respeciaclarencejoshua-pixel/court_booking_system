@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState  } from 'react'
+import React, { useEffect, useMemo, useRef, useState  } from 'react'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, Bell, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clock3, CreditCard, Heart, HelpCircle, LogIn, LogOut, Menu, Minus, Plus, Search, Settings2, ShieldCheck, Sparkles, User, Users, X  } from 'lucide-react'
 import { supabase  } from './lib/supabase.js'
-import { calendarOwnerKey, formatBookingRange, groupConfirmedTransactions, localSlotStart } from './lib/booking-calendar.js'
+import { businessDateForCalendarSlot, calendarOwnerKey, formatBookingRange, groupConfirmedTransactions, localSlotStart } from './lib/booking-calendar.js'
+import { buildOperatingHourSlots, isWithinOperatingHours } from './lib/operating-hours.js'
 
 const dayOptions = Array.from({ length: 7  }, (_, offset) => {
   const day = new Date()
@@ -447,19 +448,7 @@ export default function App() {
     const currentDate = dateKey(date), nextDate = shiftDateKey(currentDate, 1)
     const fitsOperatingHours = slot => {
       const slotDate = slot.date || currentDate
-      const hours = slotDate === currentDate ? availability?.hours : slotDate === nextDate ? availability?.nextHours : null
-      if (!hours || hours.closed || !hours.open_time || !hours.close_time) return false
-      const toMinutes = time => {
-        const [hour, minute] = time.slice(0, 5).split(':').map(Number)
-        return hour * 60 + minute
-      }
-      const start = toMinutes(slot.time), end = start + nextDuration * 60, open = toMinutes(hours.open_time)
-      const close = ['00:00', '24:00'].includes(hours.close_time.slice(0, 5)) ? 1440 : toMinutes(hours.close_time)
-      if (start < open) {
-        const previousHours = slotDate === nextDate ? availability?.hours : null
-        return !!previousHours && !previousHours.closed && previousHours.close_time?.slice(0, 5) === '24:00' && end <= open
-      }
-      return start >= open && end <= close
+      return isWithinOperatingHours(slotDate,currentDate,slot.time,nextDuration,slotDate===currentDate||slotDate===nextDate?availability?.hours:null)
     }
     if (selectedSlots.some(slot => !fitsOperatingHours(slot) || isReserved(slot.time, slot.courtId, nextDuration, slot.date || currentDate))) {
       setToast('That duration extends beyond available court hours. Adjust the selections first.')
@@ -600,7 +589,7 @@ export default function App() {
       </header>
       {showMobileMenu && <div className="mobile-nav">{navItems.map(item => <button key={item.key } onClick={() => showPage(item.key) }>{item.label }</button>) }{adminMode && <button onClick={() => showPage('staff') }>Staff workspace</button> }{profile?.role === 'ADMIN' && <button onClick={() => showPage('admin') }>Venue settings</button> }</div> }
       <section className="content-wrap">
-        {panel === 'booking' ? <BookingGrid date={date } dateIndex={dateIndex } setDateIndex={setDateIndex } courts={courts } venueName={venueName } hours={availability?.hours } nextHours={availability?.nextHours } timezone={availability?.timezone } availabilityBookings={availability?.bookings || [] } availabilityMaintenance={availability?.maintenance || [] } availabilityError={availabilityError } updatedAt={availability?.updatedAt } selectedCourt={selectedCourt } setSelectedCourt={setSelectedCourt } selectedSlots={selectedSlots } setSelectedSlots={setSelectedSlots } toggleSlot={toggleSlot } isReserved={isReserved } duration={duration } setDuration={changeDuration } selectedTotal={selectedTotal } processing={processing } onReserve={createSelectedBookings } setToast={setToast } setPanel={setPanel } onCourtOperation={(operation,courtId)=>{setAvailabilityAction(operation);setAvailabilityCourt(courtId);setPanel('booking') } } favorite={favorite } onFavorite={toggleFavorite } onShare={shareVenue } activeTab={bookingTab } setActiveTab={setBookingTab } reservations={reservations } userId={profile?.role } availabilityAction={availabilityAction } availabilityCourt={availabilityCourt } closeAvailabilityAction={()=>setAvailabilityAction('') } getHeaders={apiHeaders } refreshAvailability={refreshCurrentAvailability } rateRules={availability?.rateRules || []} priceOverrides={availability?.priceOverrides || []} /> : panel === 'my-bookings' ? <BookingsPage bookings={upcoming } setPanel={setPanel } signIn={() => openAuth() } cancelRequest={async booking => { try { const headers = await apiHeaders(true); const response = await fetch('/api/booking-requests', { method: 'POST', headers, body: JSON.stringify({ bookingId: booking.id, type: 'CANCELLATION', message: 'Cancellation requested by player'  })  }); const body = await responseJson(response); setToast(response.ok ? 'Cancellation request sent to our team.' : body.error || 'Request could not be submitted.');  } catch { setToast('Could not send the cancellation request. Check your connection and try again.')  }  } } startPayment={startPayment } processing={processing } toast={setToast }/> : panel === 'cancelled' ? <CancelledPage bookings={cancelled } setPanel={setPanel }/> : panel === 'staff' ? <StaffPage section={adminPanel } getHeaders={apiHeaders } setToast={setToast } setSection={setAdminPanel }/> : panel === 'admin' ? <AdminPage getHeaders={apiHeaders } setToast={setToast }/> : <SupportPage user={user } setToast={setToast } /> }
+        {panel === 'booking' ? <BookingGrid date={date } dateIndex={dateIndex } setDateIndex={setDateIndex } courts={courts } venueName={venueName } hours={availability?.hours } timezone={availability?.timezone } availabilityBookings={availability?.bookings || [] } availabilityMaintenance={availability?.maintenance || [] } availabilityError={availabilityError } updatedAt={availability?.updatedAt } selectedCourt={selectedCourt } setSelectedCourt={setSelectedCourt } selectedSlots={selectedSlots } setSelectedSlots={setSelectedSlots } toggleSlot={toggleSlot } isReserved={isReserved } duration={duration } setDuration={changeDuration } selectedTotal={selectedTotal } processing={processing } onReserve={createSelectedBookings } setToast={setToast } setPanel={setPanel } onCourtOperation={(operation,courtId)=>{setAvailabilityAction(operation);setAvailabilityCourt(courtId);setPanel('booking') } } favorite={favorite } onFavorite={toggleFavorite } onShare={shareVenue } activeTab={bookingTab } setActiveTab={setBookingTab } reservations={reservations } userId={profile?.role } availabilityAction={availabilityAction } availabilityCourt={availabilityCourt } closeAvailabilityAction={()=>setAvailabilityAction('') } getHeaders={apiHeaders } refreshAvailability={refreshCurrentAvailability } rateRules={availability?.rateRules || []} priceOverrides={availability?.priceOverrides || []} /> : panel === 'my-bookings' ? <BookingsPage bookings={upcoming } setPanel={setPanel } signIn={() => openAuth() } cancelRequest={async booking => { try { const headers = await apiHeaders(true); const response = await fetch('/api/booking-requests', { method: 'POST', headers, body: JSON.stringify({ bookingId: booking.id, type: 'CANCELLATION', message: 'Cancellation requested by player'  })  }); const body = await responseJson(response); setToast(response.ok ? 'Cancellation request sent to our team.' : body.error || 'Request could not be submitted.');  } catch { setToast('Could not send the cancellation request. Check your connection and try again.')  }  } } startPayment={startPayment } processing={processing } toast={setToast }/> : panel === 'cancelled' ? <CancelledPage bookings={cancelled } setPanel={setPanel }/> : panel === 'staff' ? <StaffPage section={adminPanel } getHeaders={apiHeaders } setToast={setToast } setSection={setAdminPanel }/> : panel === 'admin' ? <AdminPage getHeaders={apiHeaders } setToast={setToast }/> : <SupportPage user={user } setToast={setToast } /> }
       </section>
       <footer className="main-footer"><span> {new Date().getFullYear() } Pickle Me Court. Made for the love of the game.</span><div><a href="#help" onClick={event => { event.preventDefault(); showPage('requests')  } }>Help & support</a><span className="footer-status"><i/> {availabilityError ? 'Availability connection issue' : availability ? 'Live schedule connected' : 'Connecting to schedule' }</span></div></footer>
     </main>
@@ -609,7 +598,7 @@ export default function App() {
   </div>
  }
 
-function BookingGrid({ date, dateIndex, setDateIndex, courts, venueName, hours, nextHours, timezone, availabilityBookings, availabilityMaintenance, availabilityError, updatedAt, onCourtOperation, selectedCourt, setSelectedCourt, selectedSlots, setSelectedSlots, toggleSlot, isReserved, duration, setDuration, selectedTotal, processing, onReserve, setToast, setPanel, favorite, onFavorite, onShare, activeTab, setActiveTab, reservations, userId, availabilityAction, availabilityCourt, closeAvailabilityAction, getHeaders, refreshAvailability, rateRules = [], priceOverrides = []  }) {
+function BookingGrid({ date, dateIndex, setDateIndex, courts, venueName, hours, timezone, availabilityBookings, availabilityMaintenance, availabilityError, updatedAt, onCourtOperation, selectedCourt, setSelectedCourt, selectedSlots, setSelectedSlots, toggleSlot, isReserved, duration, setDuration, selectedTotal, processing, onReserve, setToast, setPanel, favorite, onFavorite, onShare, activeTab, setActiveTab, reservations, userId, availabilityAction, availabilityCourt, closeAvailabilityAction, getHeaders, refreshAvailability, rateRules = [], priceOverrides = []  }) {
   const selectedCount = selectedSlots.length
   const selectedPrice = (slot, slotDate = scheduleDate) => hourlyPrice(slot.courtId, slotDate, slot.time, courts.find(court => court.id === slot.courtId), rateRules, priceOverrides, timezone)
   const adminMode = userId === 'ADMIN'
@@ -733,29 +722,25 @@ function BookingGrid({ date, dateIndex, setDateIndex, courts, venueName, hours, 
      } finally { setAdminSaving(false)  }
    }
   async function adminRequest(path,body,method='POST'){const r=await fetch(path,{method,headers:await getHeaders(!!body),...(body?{body:JSON.stringify(body) }:{ }) }),b=await responseJson(r);if(!r.ok)throw new Error(b?.error||`Admin action failed (${r.status }).`);return b||{ok:true } }
-  const opening = hours?.open_time?.slice(0, 5) || '07:00'
-  const closing = hours?.close_time?.slice(0, 5) || '00:00'
-  const openHour = Number(opening.slice(0, 2)), closesAtMidnight = closing === '00:00' || closing === '24:00', closeHour = closesAtMidnight ? 24 : Number(closing.slice(0, 2))
+  const opening = hours?.open_time?.slice(0, 5) || '06:00'
+  const closing = hours?.close_time?.slice(0, 5) || '01:00'
+  const openHour = Number(opening.slice(0, 2)), closeHour = Number(closing.slice(0, 2))
   const scheduleDate = dateKey(date), nextScheduleDate = shiftDateKey(scheduleDate, 1)
-  const nextOpening = nextHours?.open_time?.slice(0, 5) || ''
-  const nextOpenHour = Number(nextOpening.slice(0, 2)) || 0
-  const overnightTimes = hours && !hours.closed && closesAtMidnight && nextHours && !nextHours.closed && nextOpenHour > 0
-    ? Array.from({ length: Math.max(0, nextOpenHour - duration + 1) }, (_, index) => `${String(index).padStart(2, '0')}:00`)
-    : []
+  const closingLabel = closing === '24:00'
+    ? '12:00 AM'
+    : closeHour <= openHour && closing !== opening
+      ? `${formatTime(closing)} next day`
+      : formatTime(closing)
   const overnightGroup = `NEXT DAY · ${nextScheduleDate}`
   const scheduleSlots = hours && !hours.closed
-    ? [
-      ...Array.from({ length: Math.max(0, closeHour - openHour - duration + 1) }, (_, index) => ({ time: `${String(openHour + index).padStart(2, '0')}:00`, slotDate: scheduleDate, overnight: false })),
-      ...overnightTimes.map(time => ({ time, slotDate: nextScheduleDate, overnight: true })),
-      ...(nextOpening.endsWith(':00') && overnightTimes.length ? [{ time: nextOpening, slotDate: nextScheduleDate, overnight: true }] : []),
-    ]
+    ? buildOperatingHourSlots(scheduleDate,opening,closing,duration)
     : []
   const transactionBlocks=groupConfirmedTransactions(availabilityBookings,timezone||'Asia/Manila')
   const freshness = updatedAt ? new Date(updatedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit'  }) : ''
   return <>
     <div className="reference-booking-heading"><div className="eyebrow muted-eyebrow">COURTS <ChevronRight size={12 }/> {venueName.toUpperCase() }</div><h1>Book your court</h1><p>Choose one or more open court slots. Your total updates as you select.</p></div>
     <section className="reference-booking" id="booking">
-      <div className="venue-profile"><div className="venue-cover"><span>{venueName.toUpperCase() }</span><strong>Play your<br/>next game.</strong></div><div className="venue-title"><div><h2>{venueName }</h2><span><span className="location-dot"/> {courts.length } active court{courts.length === 1 ? '' : 's' }</span></div><strong>{courts.length ? `${currency(150)}/${currency(225)}` : '' }<span>/hr</span></strong></div><div className="venue-actions"><button aria-pressed={favorite } onClick={onFavorite }><Heart size={13 } fill={favorite ? 'currentColor' : 'none' }/> {favorite ? 'Saved' : 'Favorite' }</button><button onClick={onShare }><ArrowUpRight size={13 }/> Share</button><button onClick={() => setPanel('requests') }><HelpCircle size={13 }/> Support</button></div><div className="venue-about"><h3>Operating hours</h3><p>{hours?.closed ? 'Closed today' : `${formatTime(opening)} - ${overnightTimes.length ? `${formatTime(nextOpening)} next day` : formatTime(closing)}`}</p><hr/><h3>Amenities</h3><ul className="amenities-list"><li>Waiting area</li><li>Separate CR</li><li>Snack bar</li><li>20 x 23 meter parking space</li></ul><hr/><h3>Location</h3><p>Polomolok Sulit, South Cotabato</p><iframe className="venue-map" title="Pickle Me Court location in Polomolok Sulit" src="https://www.google.com/maps?q=6.23516,125.02147&z=17&output=embed" loading="lazy" referrerPolicy="no-referrer-when-downgrade"></iframe><a className="map-link" href="https://www.google.com/maps/search/?api=1&query=6.23516%2C125.02147" target="_blank" rel="noreferrer">Open pinned location in Google Maps</a></div></div>
+      <div className="venue-profile"><div className="venue-cover"><span>{venueName.toUpperCase() }</span><strong>Play your<br/>next game.</strong></div><div className="venue-title"><div><h2>{venueName }</h2><span><span className="location-dot"/> {courts.length } active court{courts.length === 1 ? '' : 's' }</span></div><strong>{courts.length ? `${currency(150)}/${currency(225)}` : '' }<span>/hr</span></strong></div><div className="venue-actions"><button aria-pressed={favorite } onClick={onFavorite }><Heart size={13 } fill={favorite ? 'currentColor' : 'none' }/> {favorite ? 'Saved' : 'Favorite'}</button><button onClick={onShare}><ArrowUpRight size={13}/> Share</button><button onClick={() => setPanel('requests')}><HelpCircle size={13}/> Support</button></div><div className="venue-about"><h3>Operating hours</h3><p>{hours?.closed ? 'Closed today' : `${formatTime(opening)} - ${closingLabel}`}</p><hr/><h3>Amenities</h3><ul className="amenities-list"><li>Waiting area</li><li>Separate CR</li><li>Snack bar</li><li>20 x 23 meter parking space</li></ul><hr/><h3>Location</h3><p>Polomolok Sulit, South Cotabato</p><iframe className="venue-map" title="Pickle Me Court location in Polomolok Sulit" src="https://www.google.com/maps?q=6.23516,125.02147&z=17&output=embed" loading="lazy" referrerPolicy="no-referrer-when-downgrade"></iframe><a className="map-link" href="https://www.google.com/maps/search/?api=1&query=6.23516%2C125.02147" target="_blank" rel="noreferrer">Open pinned location in Google Maps</a></div></div>
       <div className="availability-panel"><div className="reference-tabs"><button className={activeTab === 'book' ? 'active' : '' } onClick={() => setActiveTab('book') }>Book</button><button className={activeTab === 'open-plays' ? 'active' : '' } onClick={() => setActiveTab('open-plays') }>Open Plays</button><button className={activeTab === 'feed' ? 'active' : '' } onClick={() => setActiveTab('feed') }>Feed</button></div>
         {activeTab !== 'book' ? <div className="feature-empty"><div><Sparkles size={20 }/></div><h3>{activeTab === 'open-plays' ? 'Open plays are not set up yet.' : 'The venue feed is not set up yet.' }</h3><p>{activeTab === 'open-plays' ? 'There are no public games to join right now. You can still reserve a court for your group.' : 'Venue announcements and updates will appear here when the venue starts posting.' }</p><button className="outline-button" onClick={() => setActiveTab('book') }>Back to court booking <ArrowRight size={14 }/></button></div> : <>
         <div className="availability-toolbar"><div><CalendarDays size={17 }/><strong>{date.weekday === 'Today' ? `Today, ${date.month } ${date.number }` : `${date.weekday }, ${date.month } ${date.number }` }</strong>{dateIndex === 0 && <span className="today-tag">Today</span> }</div><div className="date-controls"><button aria-label="Previous date" onClick={() => setDateIndex(Math.max(0,dateIndex-1)) }><ChevronLeft size={15 }/></button><button aria-label="Next date" onClick={() => setDateIndex(Math.min(6,dateIndex+1)) }><ChevronRight size={15 }/></button></div></div>
@@ -997,7 +982,7 @@ function BookingsAdmin({data,date,setDate,filter,setFilter,courtFilter,setCourtF
   const dayMode=range==='day'
   const days=dayMode?[date]:Array.from({length:7},(_,index)=>{const day=new Date(selectedDate);day.setDate(day.getDate()-day.getDay()+index);return day.toLocaleDateString('en-CA')})
   const calendarCourts=data.courts.filter(court=>courtFilter==='ALL'||court.id===courtFilter)
-  const hours=Array.from({length:17},(_,index)=>index+7).concat(Array.from({length:7},(_,index)=>index))
+  const hours=Array.from({length:18},(_,index)=>index+6).concat(0)
   const matchingDay=day=>rows.filter(booking=>booking.booking_date===day&&(filter==='ALL'||booking.status===filter)&&(courtFilter==='ALL'||booking.court_id===courtFilter))
   const calendarGroupsByDay=new Map()
   const groupedCalendarBookings=day=>{
@@ -1066,12 +1051,12 @@ function BookingsAdmin({data,date,setDate,filter,setFilter,courtFilter,setCourtF
             <span>{new Date(`${day}T12:00:00`).toLocaleDateString('en-PH',{weekday:'short'})}</span><strong>{new Date(`${day}T12:00:00`).getDate()}</strong>
           </button>)}
           {hours.map(hour=><React.Fragment key={hour}>
-            <div className="calendar-hour-label">{hour===0?<>12:00 AM<br/><small>Next day</small></>:formatTime(`${String(hour).padStart(2,'0')}:00`)}</div>
-            {days.map(day=><div className={`calendar-day-column ${day===today?'current-day-column':''} ${isPast(day)?'past-day-column':''}`} key={`${day}-${hour}`}>
+            <div className="calendar-hour-label">{hour===0?<>12-1 AM<br/><small>Next day</small></>:formatTime(`${String(hour).padStart(2,'0')}:00`)}</div>
+            {days.map(day=>{const slotDate=businessDateForCalendarSlot(day,hour);return <div className={`calendar-day-column ${day===today?'current-day-column':''} ${isPast(slotDate)?'past-day-column':''}`} key={`${day}-${hour}`}>
               <span className="calendar-hour-line"/>
-              {day===today&&now.getHours()===hour&&<span className="calendar-now-line" style={{'--now-offset':`${now.getMinutes()/60*100}%`}}/>}
-              <div className="calendar-events">{groupedCalendarBookings(day).filter(group=>Math.floor(group.startMinutes/60)===hour).map(group=><CalendarBookingEvent key={`${group.bookingDate}-${group.startMinutes}-${group.bookings[0].id}`} group={group} courts={calendarCourts} past={isPast(day)} adminFetch={adminFetch} customerColors={customerColors} onEdit={booking=>{openForm(booking);setForm(current=>({...current,playerId:booking.player_id,courtId:booking.court_id,date:booking.booking_date,startTime:booking.start_time.slice(0,5),durationHours:booking.duration_hours,action:'RESCHEDULE'}))}}/>)}</div>
-            </div>)}
+              {slotDate===today&&now.getHours()===hour&&<span className="calendar-now-line" style={{'--now-offset':`${now.getMinutes()/60*100}%`}}/>}
+              <div className="calendar-events">{groupedCalendarBookings(slotDate).filter(group=>Math.floor(group.startMinutes/60)===hour).map(group=><CalendarBookingEvent key={`${group.bookingDate}-${group.startMinutes}-${group.bookings[0].id}`} group={group} courts={calendarCourts} past={isPast(slotDate)} adminFetch={adminFetch} customerColors={customerColors} onEdit={booking=>{openForm(booking);setForm(current=>({...current,playerId:booking.player_id,courtId:booking.court_id,date:booking.booking_date,startTime:booking.start_time.slice(0,5),durationHours:booking.duration_hours,action:'RESCHEDULE'}))}}/>)}</div>
+            </div>})}
           </React.Fragment>)}
         </div>
       </div></div>
@@ -1103,7 +1088,200 @@ function ReportsPage({getHeaders,setToast}) {
   function csv(){if(!report)return;const rows=[['payment date','booking date','court','customer','status','method','reference','amount'],...report.payments.map(payment=>[payment.created_at,payment.bookings?.booking_date,payment.bookings?.courts?.name,payment.bookings?.player?.full_name||payment.bookings?.guest_name,payment.status,method(payment),reference(payment),payment.amount])],content=rows.map(row=>row.map(value=>`"${String(value??'').replaceAll('"','""')}"`).join(',')).join('\n'),anchor=document.createElement('a');anchor.href=URL.createObjectURL(new Blob([content],{type:'text/csv'}));anchor.download=`transactions-${from}-${to}.csv`;anchor.click();URL.revokeObjectURL(anchor.href)}
   return <><PageHeading eyebrow="ADMIN REPORTS" title="Money summary." description="Bookings use their booking date. Transactions use the date payment was recorded. Dates shown in Asia/Manila."/><div className="report-range-panel"><div className="report-range-presets"><button type="button" className={preset==='month'?'active':''} onClick={()=>{setPreset('month');setFrom(monthStart);setTo(today)}}>This month</button><button type="button" className={preset==='custom'?'active':''} onClick={()=>setPreset('custom')}>Custom range</button></div><div className="report-range-fields"><label><span>From</span><input aria-label="Start date" type="date" value={from} onChange={event=>{setPreset('custom');setFrom(event.target.value)}}/><small>{readable(from)}</small></label><span>to</span><label><span>To</span><input aria-label="End date" type="date" value={to} onChange={event=>{setPreset('custom');setTo(event.target.value)}}/><small>{readable(to)}</small></label><button className="small-action" onClick={load} disabled={loading||from>to}>{loading?'Loading…':'Run report'}</button><button className="small-action" onClick={csv} disabled={!report}>Export transactions CSV</button></div></div>{report&&<><div className="admin-metrics">{[['Confirmed bookings',report.bookingCount],['Cancellations',report.cancellationCount],['Utilization',`${(report.utilization*100).toFixed(1)}%`],['Booked revenue',currency(report.bookedRevenue)],['Confirmed payments',currency(report.confirmedRevenue)],['Difference',currency(report.reconciliationDifference)]].map(([label,value])=><article key={label}><span>{label}</span><strong>{value}</strong></article>)}</div><section className="admin-section"><h2>Recent transactions</h2>{report.payments.length?<div className="report-table-wrap"><table className="report-table"><thead><tr><th>Payment date</th><th>Customer / court</th><th>Method</th><th>Status</th><th>Reference</th><th>Amount</th></tr></thead><tbody>{report.payments.map(payment=><tr key={payment.id}><td>{new Date(payment.created_at).toLocaleString('en-PH',{timeZone:'Asia/Manila',dateStyle:'medium',timeStyle:'short'})}</td><td><strong>{payment.bookings?.player?.full_name||payment.bookings?.guest_name||'Walk-in'}</strong><small>{payment.bookings?.courts?.name||'Court'} · booking {payment.bookings?.booking_date||'date unavailable'}</small></td><td>{method(payment)}</td><td><span className={`report-payment-status status-${payment.status.toLowerCase()}`} aria-label={`Payment status: ${payment.status.replaceAll('_', ' ')}`}>{payment.status.replaceAll('_', ' ')}</span></td><td>{reference(payment)}</td><td>{currency(payment.amount)}</td></tr>)}</tbody></table></div>:<p>No transactions recorded in this date range.</p>}</section><section className="admin-section"><h2>Confirmed payment totals by method</h2>{Object.entries(report.paymentMethods).map(([name,total])=><article className="operation-card" key={name}><strong>{name.replaceAll('_',' ')}</strong><span>{currency(total)}</span></article>)}</section></>}</>
 }
-function CustomersPage({getHeaders,setToast }){const [query,setQuery]=useState(''),[people,setPeople]=useState([]),[selected,setSelected]=useState(null),[detail,setDetail]=useState(null),[note,setNote]=useState(''),[searching,setSearching]=useState(false);async function search(q){setQuery(q);setSelected(null);setDetail(null);if(q.trim().length<2){setPeople([]);return }setSearching(true);try{const r=await fetch(`/api/admin/customers?search=${encodeURIComponent(q.trim()) }`,{headers:await getHeaders() });const b=await responseJson(r);if(!r.ok)throw new Error(b.error);setPeople(b) }catch(e){setToast(e.message) }finally{setSearching(false) } }async function choose(p){setSelected(p);setDetail(null);try{const r=await fetch(`/api/admin/customers/${p.id }`,{headers:await getHeaders() });const b=await responseJson(r);if(!r.ok)throw new Error(b.error);setDetail(b) }catch(e){setToast(e.message) } }async function saveNote(e){e.preventDefault();try{const r=await fetch(`/api/admin/customers/${selected.id }/notes`,{method:'POST',headers:await getHeaders(true),body:JSON.stringify({note }) }),b=await responseJson(r);if(!r.ok)throw new Error(b.error);setNote('');await choose(selected);setToast('Staff note saved.') }catch(e){setToast(e.message) } }return <><PageHeading eyebrow="OPERATIONS" title="Customers." description="Find a registered player to review their bookings, requests, payment activity, and staff notes."/><div className="customer-search-panel"><label htmlFor="customer-search">Find a customer</label><div className="customer-search-box"><Search size={17 }/><input id="customer-search" value={query } onChange={e=>search(e.target.value) } placeholder="Search by player name" autoComplete="off"/>{query&&<button type="button" aria-label="Clear search" onClick={()=>search('') }><X size={15 }/></button> }</div><p>Enter at least 2 characters to search registered players.</p></div><div className="customer-layout"><div className="customer-results">{searching?<div className="customer-empty">Searching customers</div>:query.trim().length<2?<div className="customer-empty"><Users size={20 }/><strong>Search for a customer</strong><span>Matching player profiles will appear here.</span></div>:people.length===0?<div className="customer-empty"><Search size={20 }/><strong>No customers found</strong><span>Try a different name or spelling.</span></div>:people.map(p=><button className={`operation-card customer-row ${selected?.id===p.id?'selected':'' }` } key={p.id } onClick={()=>choose(p) }><span className="customer-avatar">{(p.full_name||'?').slice(0,1).toUpperCase() }</span><span className="customer-row-copy"><strong>{p.full_name }</strong><small>Customer since {new Date(p.created_at).toLocaleDateString() }</small></span><ChevronRight size={16 }/></button>) }</div>{detail?<section className="customer-detail"><div className="customer-detail-heading"><span className="customer-avatar large">{(detail.profile.full_name||'?').slice(0,1).toUpperCase() }</span><div><h2>{detail.profile.full_name }</h2><p>Customer profile</p></div></div><h3>Booking history</h3>{detail.bookings.length?detail.bookings.map(b=><article className="operation-card" key={b.id }><strong>{b.booking_date } - {b.courts?.name }</strong><small>{b.status } - {b.payment_status } - {currency(b.total_price) }</small>{b.payments?.map(p=><small key={p.id }>Payment review: {p.status } - {currency(p.amount) } - {p.provider?.startsWith('STAFF_RECORDED:')?'Staff recorded':'Gateway' }</small>) }</article>):<p className="customer-muted">No bookings on record.</p> }<h3>Requests & support</h3>{detail.requests.length?detail.requests.map(r=><article className="operation-card" key={r.id }><strong>{r.type } - {r.status }</strong><small>{r.bookings?.booking_date } - {r.message }</small></article>):<p className="customer-muted">No requests on record.</p> }<h3>Staff notes</h3><form className="admin-edit-form customer-note-form" onSubmit={saveNote }><textarea value={note } onChange={e=>setNote(e.target.value) } minLength={2 } maxLength={2000 } required placeholder="Add private operational context for staff"/><button className="small-action">Save note</button></form>{detail.notes.map(n=><article className="operation-card customer-note" key={n.id }><span>{n.note }</span><small>{n.profiles?.full_name } - {new Date(n.created_at).toLocaleString() }</small></article>) }</section>:<section className="customer-detail customer-detail-placeholder"><Users size={21 }/><strong>Select a customer</strong><p>Choose a search result to see their bookings, requests, payment reviews, and staff notes.</p></section> }</div></> }
+function CustomersPage({getHeaders,setToast }) {
+  const [query,setQuery]=useState('')
+  const [people,setPeople]=useState([])
+  const [selected,setSelected]=useState(null)
+  const [detail,setDetail]=useState(null)
+  const [note,setNote]=useState('')
+  const [searching,setSearching]=useState(false)
+  const [summary,setSummary]=useState(null)
+  const [summaryLoading,setSummaryLoading]=useState(true)
+  const [summaryError,setSummaryError]=useState('')
+  const [listError,setListError]=useState('')
+  const [page,setPage]=useState(1)
+  const [pageSize,setPageSize]=useState(25)
+  const [total,setTotal]=useState(0)
+  const requestNumber=useRef(0)
+  const detailRequestNumber=useRef(0)
+  const searchTimer=useRef(null)
+
+  async function loadSummary() {
+    setSummaryLoading(true)
+    setSummaryError('')
+    try {
+      const response=await fetch('/api/admin/customers/summary',{headers:await getHeaders()})
+      const body=await responseJson(response)
+      if(!response.ok)throw new Error(body.error)
+      setSummary(body)
+    } catch(error) {
+      setSummaryError(error.message)
+      setToast(error.message)
+    } finally {
+      setSummaryLoading(false)
+    }
+  }
+
+  async function loadCustomers(searchTerm='',pageNumber=1) {
+    const request=++requestNumber.current
+    setSearching(true)
+    setListError('')
+    try {
+      const params=new URLSearchParams({page:String(pageNumber)})
+      if(searchTerm.trim().length>=2)params.set('search',searchTerm.trim())
+      const response=await fetch(`/api/admin/customers?${params}`,{headers:await getHeaders()})
+      const body=await responseJson(response)
+      if(!response.ok)throw new Error(body.error)
+      if(request!==requestNumber.current)return
+      setPeople(body.customers)
+      setTotal(body.total)
+      setPage(body.page)
+      setPageSize(body.pageSize)
+    } catch(error) {
+      if(request===requestNumber.current) {
+        setListError(error.message)
+        setPeople([])
+        setTotal(0)
+        setToast(error.message)
+      }
+    } finally {
+      if(request===requestNumber.current)setSearching(false)
+    }
+  }
+
+  useEffect(()=>{
+    loadSummary()
+    loadCustomers()
+    return ()=>clearTimeout(searchTimer.current)
+  },[])
+
+  function searchCustomers(value) {
+    setQuery(value)
+    setSelected(null)
+    setDetail(null)
+    detailRequestNumber.current+=1
+    setPage(1)
+    clearTimeout(searchTimer.current)
+    searchTimer.current=setTimeout(()=>loadCustomers(value,1),250)
+  }
+
+  async function choose(person) {
+    const request=++detailRequestNumber.current
+    setSelected(person)
+    setDetail(null)
+    try {
+      const response=await fetch(`/api/admin/customers/${person.id}`,{headers:await getHeaders()})
+      const body=await responseJson(response)
+      if(!response.ok)throw new Error(body.error)
+      if(request===detailRequestNumber.current)setDetail(body)
+    } catch(error) {
+      if(request===detailRequestNumber.current)setToast(error.message)
+    }
+  }
+
+  async function saveNote(event) {
+    event.preventDefault()
+    try {
+      const response=await fetch(`/api/admin/customers/${selected.id}/notes`,{
+        method:'POST',
+        headers:await getHeaders(true),
+        body:JSON.stringify({note}),
+      })
+      const body=await responseJson(response)
+      if(!response.ok)throw new Error(body.error)
+      setNote('')
+      await choose(selected)
+      setToast('Staff note saved.')
+    } catch(error) {
+      setToast(error.message)
+    }
+  }
+
+  const summaryValue=key=>summaryLoading||summaryError||!summary?'—':Number(summary[key]||0).toLocaleString('en-PH')
+  const formatCustomerDate=value=>value
+    ? new Date(`${value}T12:00:00Z`).toLocaleDateString('en-PH',{day:'numeric',month:'short',year:'numeric',timeZone:'Asia/Manila'})
+    : 'No bookings yet'
+  const totalPages=Math.max(1,Math.ceil(total/pageSize))
+  const selectedProfile=detail?.profile
+
+  return <>
+    <PageHeading eyebrow="OPERATIONS" title="Customers." description="A clear view of your players, their booking activity, and payment follow-ups."/>
+    <section className="customer-dashboard" aria-label="Customer overview">
+      <div className="customer-overview-heading">
+        <div><h2>Customer overview</h2><p>Activity is based on confirmed bookings, not online presence.</p></div>
+        <button type="button" className="outline-button" disabled={summaryLoading} onClick={()=>{loadSummary();loadCustomers(query,page)}}>Refresh data</button>
+      </div>
+      <div className="customer-stat-grid">
+        <article className="customer-stat-card customer-stat-active"><span>Active customers</span><strong>{summaryValue('activeCustomers')}</strong><small>Confirmed booking in the last 30 days</small></article>
+        <article className="customer-stat-card"><span>Registered players</span><strong>{summaryValue('registeredCustomers')}</strong><small>Player accounts</small></article>
+        <article className="customer-stat-card"><span>Confirmed bookings</span><strong>{summaryValue('confirmedBookings')}</strong><small>{summaryValue('totalBookings')} bookings total</small></article>
+        <article className="customer-stat-card customer-stat-revenue"><span>Payments collected</span><strong>{summaryLoading||summaryError||!summary?'—':currency(summary.collectedAmount)}</strong><small>{summaryValue('confirmedPayments')} confirmed payments</small></article>
+        <article className="customer-stat-card"><span>Payments to review</span><strong>{summaryValue('paymentsToReview')}</strong><small>{summaryValue('pendingPayments')} payments pending</small></article>
+        <article className="customer-stat-card"><span>Pending requests</span><strong>{summaryValue('pendingRequests')}</strong><small>Awaiting staff action</small></article>
+      </div>
+      {summaryError&&<p className="customer-load-error">Customer overview could not be loaded: {summaryError}</p>}
+    </section>
+
+    <section className="customer-directory">
+      <div className="customer-directory-heading">
+        <div><h2>Player directory</h2><p>Booking totals and confirmed payments for each registered player.</p></div>
+        <span className="customer-directory-count">{total.toLocaleString('en-PH')} players</span>
+      </div>
+      <div className="customer-search-panel customer-search-compact">
+        <label htmlFor="customer-search">Search players</label>
+        <div className="customer-search-box"><Search size={17}/><input id="customer-search" value={query} onChange={event=>searchCustomers(event.target.value)} placeholder="Search by player name" autoComplete="off"/>{query&&<button type="button" aria-label="Clear search" onClick={()=>searchCustomers('')}><X size={15}/></button>}</div>
+        <p>Showing registered player accounts. Guests are excluded.</p>
+      </div>
+      <div className="customer-table-wrap">
+        <table className="customer-table">
+          <thead><tr><th>Player</th><th>Activity</th><th>Bookings</th><th>Paid</th><th>Last booking</th><th></th></tr></thead>
+          <tbody>
+            {searching
+              ? <tr><td className="customer-table-message" colSpan="6">Loading customers…</td></tr>
+              : people.length===0
+                ? <tr><td className="customer-table-message" colSpan="6">{listError?`Could not load customers: ${listError}`:query.trim().length>=2?'No matching players found.':'No registered players found.'}</td></tr>
+                : people.map(person=><tr key={person.id} className={selected?.id===person.id?'customer-table-selected':''}>
+                  <td><div className="customer-table-player"><span className="customer-avatar">{(person.full_name||'?').slice(0,1).toUpperCase()}</span><div><strong>{person.full_name||'Unnamed player'}</strong><small>Joined {formatCustomerDate(person.created_at?.slice(0,10))}</small></div></div></td>
+                  <td><span className={`customer-activity-pill ${person.recentlyActive?'is-active':''}`}>{person.recentlyActive?'Active':'No recent activity'}</span></td>
+                  <td><strong>{Number(person.totalBookings||0).toLocaleString('en-PH')}</strong><small className="customer-cell-subtitle">{Number(person.confirmedBookings||0).toLocaleString('en-PH')} confirmed</small></td>
+                  <td><strong>{currency(person.paidAmount)}</strong><small className="customer-cell-subtitle">{Number(person.confirmedPayments||0).toLocaleString('en-PH')} payments</small></td>
+                  <td>{formatCustomerDate(person.lastBookingDate)}</td>
+                  <td><button type="button" className="small-action" onClick={()=>choose(person)}>{selected?.id===person.id?'Viewing':'Details'}</button></td>
+                </tr>)
+            }
+          </tbody>
+        </table>
+      </div>
+      <div className="customer-pagination">
+        <span>Page {page} of {totalPages}</span>
+        <div><button type="button" className="outline-button" disabled={page<=1||searching} onClick={()=>{setSelected(null);setDetail(null);detailRequestNumber.current+=1;loadCustomers(query,page-1)}}>Previous</button><button type="button" className="outline-button" disabled={page>=totalPages||searching} onClick={()=>{setSelected(null);setDetail(null);detailRequestNumber.current+=1;loadCustomers(query,page+1)}}>Next</button></div>
+      </div>
+    </section>
+
+    {selected&&<section className="customer-detail customer-detail-expanded">
+      {!detail
+        ? <div className="customer-empty"><Users size={20}/><strong>Loading customer details</strong></div>
+        : <>
+          <div className="customer-detail-heading"><span className="customer-avatar large">{(selectedProfile?.full_name||'?').slice(0,1).toUpperCase()}</span><div><h2>{selectedProfile?.full_name||'Unnamed player'}</h2><p>Customer since {formatCustomerDate(selectedProfile?.created_at?.slice(0,10))}</p></div></div>
+          <div className="customer-detail-metrics">
+            <div><strong>{Number(selected.totalBookings||0).toLocaleString('en-PH')}</strong><span>Bookings</span></div>
+            <div><strong>{Number(selected.confirmedBookings||0).toLocaleString('en-PH')}</strong><span>Confirmed</span></div>
+            <div><strong>{currency(selected.paidAmount)}</strong><span>Payments collected</span></div>
+            <div><strong>{Number(selected.pendingPayments||0)+Number(selected.paymentsToReview||0)}</strong><span>Payment follow-ups</span></div>
+          </div>
+          <h3>Booking history</h3>
+          {detail.bookings.length?detail.bookings.map(booking=><article className="operation-card" key={booking.id}><strong>{booking.booking_date} - {booking.courts?.name}</strong><small>{booking.status} - {booking.payment_status} - {currency(booking.total_price)}</small>{booking.payments?.map(payment=><small key={payment.id}>Payment: {payment.status} - {currency(payment.amount)} - {payment.provider?.startsWith('STAFF_RECORDED:')?'Staff recorded':'Gateway'}</small>)}</article>):<p className="customer-muted">No bookings on record.</p>}
+          {detail.bookings.length===200&&<p className="customer-muted">Showing the most recent 200 bookings.</p>}
+          <h3>Requests &amp; support</h3>
+          {detail.requests.length?detail.requests.map(request=><article className="operation-card" key={request.id}><strong>{request.type} - {request.status}</strong><small>{request.bookings?.booking_date} - {request.message}</small></article>):<p className="customer-muted">No requests on record.</p>}
+          <h3>Staff notes</h3>
+          <form className="admin-edit-form customer-note-form" onSubmit={saveNote}><textarea value={note} onChange={event=>setNote(event.target.value)} minLength={2} maxLength={2000} required placeholder="Add private operational context for staff"/><button className="small-action">Save note</button></form>
+          {detail.notes.map(item=><article className="operation-card customer-note" key={item.id}><span>{item.note}</span><small>{item.profiles?.full_name} - {new Date(item.created_at).toLocaleString()}</small></article>)}
+        </>
+      }
+    </section>}
+  </>
+}
 function PageHeading({ eyebrow, title, description, action  }) { return <div className="page-heading"><div><div className="eyebrow muted-eyebrow">{eyebrow }</div><h1>{title }</h1><p>{description }</p></div>{action }</div>  }
 function EmptyState({ icon, title, copy, action  }) { return <div className="empty-state"><div className="empty-icon">{icon }</div><h3>{title }</h3><p>{copy }</p>{action }</div>  }
 

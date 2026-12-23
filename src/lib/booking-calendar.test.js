@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { groupConfirmedTransactions, withBookingOwnerGroups } from './booking-calendar.js'
+import { businessDateForCalendarSlot, groupConfirmedTransactions, withBookingOwnerGroups } from './booking-calendar.js'
 
 const booking = (id, start_time, duration_hours, player_id) => ({
   id,
@@ -10,6 +10,11 @@ const booking = (id, start_time, duration_hours, player_id) => ({
   duration_hours,
   player_id,
   status: 'CONFIRMED',
+})
+
+test('maps the final midnight calendar row to the following booking date', () => {
+  assert.equal(businessDateForCalendarSlot('2026-12-23', 23), '2026-12-23')
+  assert.equal(businessDateForCalendarSlot('2026-12-23', 0), '2026-12-24')
 })
 
 test('merges consecutive bookings by the same player without merging another player', () => {

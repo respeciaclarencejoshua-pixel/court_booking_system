@@ -11,6 +11,13 @@ export const formatBookingRange = (start, end, timeZone) => {
   return `BOOKED ${label(start)}-${label(end)}`
 }
 
+export function businessDateForCalendarSlot(dateKey, hour) {
+  if (hour !== 0) return dateKey
+  const date = new Date(`${dateKey}T12:00:00Z`)
+  date.setUTCDate(date.getUTCDate() + 1)
+  return date.toISOString().slice(0, 10)
+}
+
 export function calendarOwnerKey(booking) {
   if (booking.player_id) return `player:${booking.player_id}`
   if (booking.guest_name?.trim()) return `guest:${booking.guest_name.trim().toLowerCase()}:${booking.guest_phone?.trim().toLowerCase() || ''}:${booking.guest_email?.trim().toLowerCase() || ''}`
